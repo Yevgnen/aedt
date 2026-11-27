@@ -330,6 +330,7 @@ fn composer_card(
                                         .accessibility_label("Message")
                                         .auto_focus(true)
                                         .classes(prompt::classes())
+                                        .styles(prompt::styles())
                                         .element_ref(&field)
                                         .min_h(px(sizes::COMPOSER_MIN))
                                         .key(format!("composer-{made}"))

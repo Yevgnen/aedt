@@ -3,17 +3,25 @@
 
 use std::sync::{Arc, OnceLock};
 
-use aedt_ui::skill;
-use nsh_base::rich_editor::{
-    extensions::{
-        starter,
-        suggestion::{SuggestionOptions, SuggestionTrigger, mention_node, suggestion},
+use aedt_ui::{skill, tokens};
+use nsh_base::{
+    rich_editor::{
+        extensions::{
+            starter,
+            suggestion::{SuggestionOptions, SuggestionTrigger, mention_node, suggestion},
+        },
+        model::{Fragment, Node, Schema},
+        state::{AllSelection, EditorState, EditorStateConfig},
+        view::{
+            EditorSession, NodeView, NodeViewCx, NodeViews, RichEditorClasses, RichEditorStyles,
+        },
     },
-    model::{Fragment, Node, Schema},
-    state::{AllSelection, EditorState, EditorStateConfig},
-    view::{EditorSession, NodeView, NodeViewCx, NodeViews, RichEditorClasses},
+    text_view::PartStyle,
 };
-use nsh_core::prelude::*;
+use nsh_core::{
+    element::{Style, StyleRefinement},
+    prelude::*,
+};
 use serde_json::Value;
 
 /// The node type a skill becomes, a chip among the words.
@@ -82,6 +90,23 @@ pub(super) fn classes() -> RichEditorClasses {
     let mut classes = RichEditorClasses::default();
     classes.nodes = Some([("paragraph".to_owned(), "text-[14px]".to_owned())].into());
     classes
+}
+
+/// The words the composer shows while it is empty, in the quiet ink a thought's
+/// text does.
+pub(super) fn styles() -> RichEditorStyles {
+    let mut styles = RichEditorStyles::default();
+    // The caret is drawn centred on the text's position and the editor clips
+    // its content box: at x = 0 half of it falls outside, and an empty
+    // composer shows a thin sliver where a written one shows the whole caret.
+    // A point of padding puts the first character far enough in.
+    styles.content = Some(PartStyle::from(Style::from(
+        StyleRefinement::default().pl(px(1.0)),
+    )));
+    styles.placeholder = Some(PartStyle::from(Style::from(
+        StyleRefinement::default().text_color(tokens::caption()),
+    )));
+    styles
 }
 
 /// What the message sends: the reader's words, each skill standing where they
