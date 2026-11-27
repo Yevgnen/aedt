@@ -21,6 +21,17 @@ pub fn is_image(path: &Path) -> bool {
         })
 }
 
+/// What the composer and the transcript call `path`: its file name, or the path
+/// whole when it has none.
+pub fn file_name(path: &Path) -> SharedString {
+    path.file_name()
+        .map_or_else(
+            || path.to_string_lossy().into_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+        .into()
+}
+
 /// A picked file's chip, called `name`. The whole chip is the target, so the
 /// cross at its end reads as a hint rather than as a control of its own.
 pub fn chip(name: SharedString) -> ButtonElement {
@@ -61,6 +72,26 @@ pub fn chip(name: SharedString) -> ButtonElement {
                 .flex_none()
                 .text_color(move || theme().muted_foreground)
                 .child(icon::x(12.0)),
+        )
+}
+
+/// A file a sent message carried, shown as its name alone: the composer's chip
+/// without the cross, since what is already sent has nothing to take out.
+pub fn file(name: SharedString) -> View {
+    view()
+        .h(px(sizes::CHIP))
+        .max_w(px(sizes::CHIP_MAX_W))
+        .flex_row()
+        .items_center()
+        .px_2()
+        .rounded_full()
+        .bg(move || theme().muted)
+        .child(
+            text(name)
+                .min_w(px(0.0))
+                .truncate()
+                .text_xs()
+                .text_color(move || theme().muted_foreground),
         )
 }
 

@@ -1,7 +1,7 @@
 //! The composer: the card the reader writes in, and the model and effort the
 //! next reply asks.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use aedt_bridge::{McpState, McpStatus};
@@ -302,7 +302,7 @@ fn attach_button(
 /// file as its name; a press takes it out.
 fn attachment_chip(path: ReadSignal<PathBuf>, files: Signal<Vec<PathBuf>>) -> impl IntoElement {
     let picked = path.with_untracked(|path| path.clone());
-    let name = file_name(&picked);
+    let name = attachment::file_name(&picked);
     let picture = attachment::is_image(&picked);
     let source = SharedString::from(picked.to_string_lossy().into_owned());
     let remove = move || files.update(|files| files.retain(|file| *file != picked));
@@ -312,16 +312,6 @@ fn attachment_chip(path: ReadSignal<PathBuf>, files: Signal<Vec<PathBuf>>) -> im
     } else {
         attachment::chip(name).on_press(remove).into_element()
     }
-}
-
-/// What a chip calls `path`: its file name, or the path whole when it has none.
-fn file_name(path: &Path) -> SharedString {
-    path.file_name()
-        .map_or_else(
-            || path.to_string_lossy().into_owned(),
-            |name| name.to_string_lossy().into_owned(),
-        )
-        .into()
 }
 
 /// How many bars the meter has.
