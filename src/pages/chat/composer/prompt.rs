@@ -44,6 +44,11 @@ pub(super) fn session() -> Option<EditorSession> {
     options.trigger = trigger;
 
     let mut plugins = starter::plugins(&schema);
+    // Nothing typed turns into markup: `# ` headings, `- ` lists, `**x**` bold,
+    // `--` em dashes and `---` rules are all the starter's input rules, which a
+    // chat box has no use for. They are collected into the one plugin whose
+    // key names them.
+    plugins.retain(|plugin| !plugin.key().name().starts_with("inputRules"));
     plugins.push(suggestion(options));
 
     let state = EditorState::create(EditorStateConfig::new(schema).plugins(plugins)).ok()?;
