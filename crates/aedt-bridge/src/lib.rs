@@ -13,7 +13,7 @@ use std::{
 use aedt_harness::{Agent, Config, Event, Kind, McpServer, Provider, Turn};
 
 /// The MCP status a session's agent reports, for the composer's line.
-pub use aedt_harness::{McpState, McpStatus};
+pub use aedt_harness::{DiscoveredSkill, McpState, McpStatus, discover_skills};
 use aedt_settings as settings;
 use aedt_store::{self as store, Author};
 use nsh_core::prelude::*;

@@ -1,13 +1,14 @@
 //! The skills the composer's slash menu lists: the ones under the reader's
 //! `~/.agents/skills`, and the ones a conversation's workspace keeps in its
 //! `.agents/skills`. A workspace skill replaces a global one with the same id,
-//! as an agent's own catalog does.
+//! as the harness's own catalog does.
 
 use std::{
-    collections::BTreeMap,
-    env, fs,
+    env,
     path::{Path, PathBuf},
 };
+
+use aedt_bridge::discover_skills;
 
 /// One skill's command name and where it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,81 +35,46 @@ impl Source {
 
 /// The skills `workspace` adds to the reader's own, sorted by id.
 pub(super) fn load(workspace: Option<&Path>) -> Vec<Skill> {
-    let mut found = BTreeMap::new();
-    if let Some(home) = home_dir() {
-        read_skills(
-            &home.join(".agents").join("skills"),
-            Source::Global,
-            &mut found,
-        );
+    let project = workspace.map(|workspace| workspace.join(".agents").join("skills"));
+    let global = home_dir().map(|home| home.join(".agents").join("skills"));
+
+    let mut roots = Vec::new();
+    if let Some(project) = &project {
+        roots.push(project.clone());
     }
-    if let Some(workspace) = workspace {
-        read_skills(
-            &workspace.join(".agents").join("skills"),
-            Source::Project,
-            &mut found,
-        );
+    if let Some(global) = &global {
+        roots.push(global.clone());
     }
-    found.into_values().collect()
+    if roots.is_empty() {
+        return Vec::new();
+    }
+
+    let (found, _problems) = discover_skills(&roots);
+    let mut skills: Vec<Skill> = found
+        .into_iter()
+        .map(|skill| {
+            let source = if project
+                .as_ref()
+                .is_some_and(|root| skill.file.starts_with(root))
+            {
+                Source::Project
+            } else {
+                Source::Global
+            };
+            Skill {
+                id: skill.name,
+                source,
+            }
+        })
+        .collect();
+    skills.sort_by(|a, b| a.id.cmp(&b.id));
+    skills
 }
 
 /// Whether `skill` matches the lowercase `query` anywhere in its id, not only
 /// at the start.
 pub(super) fn matches(skill: &Skill, query: &str) -> bool {
     query.is_empty() || skill.id.to_lowercase().contains(query)
-}
-
-fn read_skills(dir: &Path, source: Source, found: &mut BTreeMap<String, Skill>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let Some(folder) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        let Ok(text) = fs::read_to_string(path.join("SKILL.md")) else {
-            continue;
-        };
-        let id = frontmatter_name(&text).unwrap_or(folder);
-        found.insert(id.clone(), Skill { id, source });
-    }
-}
-
-/// A skill's `name:` from its frontmatter, when it has one. The menu's id is
-/// the folder's name otherwise.
-fn frontmatter_name(text: &str) -> Option<String> {
-    let mut lines = text.lines();
-    if lines.next()?.trim_end() != "---" {
-        return None;
-    }
-    for line in lines {
-        let line = line.trim_end();
-        if line.trim() == "---" {
-            break;
-        }
-        let Some(value) = line.strip_prefix("name:") else {
-            continue;
-        };
-        let value = unquote(value.trim());
-        return (!value.is_empty()).then(|| value.to_owned());
-    }
-    None
-}
-
-fn unquote(value: &str) -> &str {
-    for quote in ['"', '\''] {
-        if let Some(inner) = value
-            .strip_prefix(quote)
-            .and_then(|value| value.strip_suffix(quote))
-        {
-            return inner;
-        }
-    }
-    value
 }
 
 fn home_dir() -> Option<PathBuf> {

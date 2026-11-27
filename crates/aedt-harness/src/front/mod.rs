@@ -110,7 +110,15 @@ impl Pending {
     /// The message its agent takes: the reader's words, then each file's path
     /// and, for an image, the image itself.
     pub(super) fn message(&self) -> RigIncoming {
-        let mut message = RigIncoming::new(self.text.trim(), DeliveryMode::Steer);
+        // The app owns the composer's slash menu. Only its `/skill:` line is
+        // the harness's skill command, which sends the skill's body and path;
+        // every other line that starts with `/`, such as `/xxxx`, is the
+        // reader's text for the model.
+        let text = self.text.trim();
+        let mut message = RigIncoming::new(text, DeliveryMode::Steer);
+        if !text.starts_with("/skill:") {
+            message = message.literal();
+        }
         for file in &self.files {
             // The path goes in every time, so the model reads where the file
             // is even when its content does not follow.

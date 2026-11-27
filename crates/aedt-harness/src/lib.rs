@@ -20,6 +20,7 @@ use rig_harness::prelude::*;
 use crate::{front::AgentBridge, models::connector};
 
 pub use crate::models::{Kind, Provider};
+pub use rig_basics::skills::{Skill as DiscoveredSkill, discover as discover_skills};
 
 /// What the agent reports while a reply happens, for the session whose reply
 /// it is.
@@ -256,6 +257,7 @@ fn run(
             HeadlessPlugins,
             RigHarnessPlugins,
             rig_basics::prompt::DefaultPromptPlugin,
+            rig_basics::skills::SkillsPlugin,
             tools::CodingTools,
             mcp::McpTools::new(mcp),
             AgentBridge::new(commands, events),

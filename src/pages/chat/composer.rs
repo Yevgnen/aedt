@@ -8,7 +8,7 @@ use aedt_bridge::{McpState, McpStatus};
 use aedt_provider::Effort;
 use aedt_settings as settings;
 use aedt_store as store;
-use aedt_ui::{attachment, button, icon, input, menu, sizes, surface, tokens};
+use aedt_ui::{attachment, button, icon, input, menu, sizes, skill, surface, tokens};
 use nsh_base::{SubmenuEvent, theme};
 use nsh_core::{file_dialog::OpenDialog, prelude::*};
 
@@ -17,18 +17,29 @@ mod skills;
 pub(super) fn composer(session_id: u32, draft: Signal<String>) -> impl IntoElement {
     // The files the next message carries, in the order they were picked.
     let files = signal(Vec::<PathBuf>::new());
+    // The skill the next message runs, chosen from the composer's slash menu.
+    let skill = signal(Option::<skills::Skill>::None);
     let can_send = move || {
-        !draft.with(|draft| draft.trim().is_empty()) || files.with(|files| !files.is_empty())
+        !draft.with(|draft| draft.trim().is_empty())
+            || files.with(|files| !files.is_empty())
+            || skill.with(Option::is_some)
     };
     let submit = move || {
         let text = draft.get_untracked();
         let attached = files.get_untracked();
-        if text.trim().is_empty() && attached.is_empty() {
+        let selected = skill.get_untracked();
+        if text.trim().is_empty() && attached.is_empty() && selected.is_none() {
             return;
         }
+        let text = match selected {
+            Some(skill) if text.trim().is_empty() => format!("/skill:{}", skill.id),
+            Some(skill) => format!("/skill:{} {text}", skill.id),
+            None => text,
+        };
         aedt_bridge::ask(session_id, &text, &attached);
         draft.set(String::new());
         files.set(Vec::new());
+        skill.set(None);
     };
     // Why a voice attempt failed; the status bar under the card shows it until
     // it has been read.
@@ -64,7 +75,13 @@ pub(super) fn composer(session_id: u32, draft: Signal<String>) -> impl IntoEleme
         .pb_2()
         .gap_2()
         .child(composer_card(
-            session_id, draft, files, can_send, submit, field, made,
+            session_id,
+            draft,
+            files,
+            skill,
+            can_send,
+            submit,
+            ComposerHandle { field, made },
         ))
         .child(status_line(session_id, notice))
 }
@@ -194,15 +211,24 @@ fn speak(draft: &mut String, words: &str) {
 /// round send button sits in the toolbar row below. The card is the frame:
 /// the input itself is borderless, and the card's own edge is a whisper with a
 /// shadow under it, not a ring that lights up.
+/// The field's handle and the generation that keeps it in the card, kept
+/// together as `composer_card` passes them on.
+#[derive(Clone, Copy)]
+struct ComposerHandle {
+    field: ElementRef,
+    made: Signal<u32>,
+}
+
 fn composer_card(
     session_id: u32,
     draft: Signal<String>,
     files: Signal<Vec<PathBuf>>,
+    skill: Signal<Option<skills::Skill>>,
     can_send: impl Fn() -> bool + Copy + 'static,
     submit: impl Fn() + Copy + 'static,
-    field: ElementRef,
-    made: Signal<u32>,
+    handle: ComposerHandle,
 ) -> impl IntoElement {
+    let ComposerHandle { field, made } = handle;
     // Where the caret is, in UTF-16 units, as the field reports it: the slash
     // menu narrows to the token the caret is in, not to the end of the draft.
     let caret = signal(0u32);
@@ -218,7 +244,9 @@ fn composer_card(
 
     surface::card(surface::Surface::Composer)
         .p(px(sizes::CARD_PADDING))
-        .child(slash_menu(draft, caret, slash, slash_open, skills, field))
+        .child(slash_menu(
+            draft, caret, slash, slash_open, skills, skill, field,
+        ))
         .child(
             view()
                 .relative()
@@ -239,18 +267,39 @@ fn composer_card(
                             ))
                     },
                 ))
-                .child(dynamic(move || {
-                    let made = made.get();
-                    untracked(|| {
-                        input::composer(draft, submit, move |selection| {
-                            caret.set(selection.start);
-                        })
-                        .label("Message")
-                        .auto_focus(true)
-                        .element_ref(&field)
-                        .key(format!("composer-{made}"))
-                    })
-                }))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_start()
+                        .gap_2()
+                        .child(when(
+                            move || skill.with(Option::is_some),
+                            move || {
+                                let name = skill.with(|skill| {
+                                    skill
+                                        .as_ref()
+                                        .map(|skill| SharedString::from(skill.id.clone()))
+                                        .unwrap_or_default()
+                                });
+                                skill::chip(name, move || {
+                                    skill.set(None);
+                                    field.focus();
+                                })
+                            },
+                        ))
+                        .child(view().flex_1().min_w(px(0.0)).child(dynamic(move || {
+                            let made = made.get();
+                            untracked(|| {
+                                input::composer(draft, submit, move |selection| {
+                                    caret.set(selection.start);
+                                })
+                                .label("Message")
+                                .auto_focus(true)
+                                .element_ref(&field)
+                                .key(format!("composer-{made}"))
+                            })
+                        }))),
+                )
                 .child(
                     view()
                         .flex_row()
@@ -317,11 +366,13 @@ impl Slash {
         let end = text[caret..]
             .find(char::is_whitespace)
             .map_or(text.len(), |offset| caret + offset);
+        let query = &text[start + 1..caret];
+        let query = query.strip_prefix("skill:").unwrap_or(query);
 
         Some(Self {
             start,
             end,
-            query: text[start + 1..caret].to_owned(),
+            query: query.to_owned(),
         })
     }
 }
@@ -347,14 +398,15 @@ fn utf16_len(text: &str) -> u32 {
 
 /// The menu above the composer while the caret is in a slash token. Its first
 /// section lists the skills the reader and the conversation's workspace have;
-/// the query narrows them anywhere in the id, and choosing one replaces the
-/// token with `/id ` so the reader can carry on typing its arguments.
+/// the query narrows them anywhere in the id, and choosing one takes the token
+/// out and puts the skill chip before the field.
 fn slash_menu(
     draft: Signal<String>,
     caret: Signal<u32>,
     slash: Memo<Option<Slash>>,
     open: Signal<bool>,
     skills: Vec<skills::Skill>,
+    selected: Signal<Option<skills::Skill>>,
     field: ElementRef,
 ) -> impl IntoElement {
     let choices = computed(move || {
@@ -388,14 +440,16 @@ fn slash_menu(
                     move || choices.get(),
                     |skill| skill.id.clone(),
                     move |skill, _| {
-                        let (id, source) =
-                            skill.with(|skill| (skill.id.clone(), skill.source.label()));
+                        let (chosen, source) =
+                            skill.with(|skill| (skill.clone(), skill.source.label()));
                         menu::entry(
                             icon::sparkle(14.0),
-                            SharedString::from(id.clone()),
+                            SharedString::from(chosen.id.clone()),
                             SharedString::from(source),
                         )
-                        .on_press(move || choose_skill(draft, caret, slash, &id, field))
+                        .on_press(move || {
+                            choose_skill(draft, caret, slash, chosen.clone(), selected, field)
+                        })
                     },
                 )),
         );
@@ -413,20 +467,20 @@ fn choose_skill(
     draft: Signal<String>,
     caret: Signal<u32>,
     slash: Memo<Option<Slash>>,
-    id: &str,
+    chosen: skills::Skill,
+    selected: Signal<Option<skills::Skill>>,
     field: ElementRef,
 ) {
     let Some(token) = slash.get_untracked() else {
         return;
     };
     let text = draft.get_untracked();
-    let command = format!("/{id} ");
-    let inserted = token.start + command.len();
-    let next = format!("{}{}{}", &text[..token.start], command, &text[token.end..]);
-    let next_caret = utf16_len(&next[..inserted]);
+    let next = format!("{}{}", &text[..token.start], &text[token.end..]);
+    let next_caret = utf16_len(&next[..token.start]);
 
     draft.set(next);
     caret.set(next_caret);
+    selected.set(Some(chosen));
     field.focus();
     // The value and the caret arrive in the same commit; setting the selection
     // after it keeps the caret after the space, ready for the arguments.

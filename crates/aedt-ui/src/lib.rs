@@ -19,6 +19,7 @@ pub mod menu;
 pub mod motion;
 pub mod separator;
 pub mod sizes;
+pub mod skill;
 pub mod state;
 pub mod surface;
 pub mod switch;

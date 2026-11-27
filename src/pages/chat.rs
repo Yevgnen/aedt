@@ -5,7 +5,7 @@ use std::path::Path;
 
 use aedt_settings::{self as settings, Thinking};
 use aedt_store::{self as store, Author, Message, Part, ToolRun};
-use aedt_ui::{MESSAGE_LINE, attachment, button, icon, markdown, motion, sizes, tokens};
+use aedt_ui::{MESSAGE_LINE, attachment, button, icon, markdown, motion, sizes, skill, tokens};
 use nsh_base::theme;
 use nsh_core::{LineHeight, element::desktop::title_bar, prelude::*};
 
@@ -483,6 +483,10 @@ fn message_row(session_id: u32, folds: Folds, at: Position) -> impl IntoElement 
 }
 
 fn user_message(message: Memo<Option<Message>>) -> impl IntoElement {
+    let shown = computed(move || {
+        message.with(|message| message.as_ref().map(said_parts).unwrap_or_default())
+    });
+
     view()
         .w_full()
         .gap_1()
@@ -520,21 +524,31 @@ fn user_message(message: Memo<Option<Message>>) -> impl IntoElement {
                                 .max_w(px(sizes::MESSAGE_MAX))
                                 .rounded(move || theme().radius)
                                 .bg(tokens::bubble)
-                                .px_4()
-                                .py_3()
+                                .p_2()
                                 .child(
-                                    text(move || {
-                                        message.with(|message| {
-                                            message
-                                                .as_ref()
-                                                .map(|message| SharedString::from(said(message)))
-                                                .unwrap_or_default()
-                                        })
-                                    })
-                                    .text_sm()
-                                    .line_height(LineHeight::Multiple(MESSAGE_LINE))
-                                    .selectable(true)
-                                    .text_color(move || theme().primary_foreground),
+                                    view()
+                                        .flex_row()
+                                        .items_baseline()
+                                        .gap_2()
+                                        .child(when(
+                                            move || shown.with(|shown| shown.skill.is_some()),
+                                            move || {
+                                                skill::label(shown.with(|shown| {
+                                                    shown.skill.clone().unwrap_or_default()
+                                                }))
+                                            },
+                                        ))
+                                        .child(when(
+                                            move || shown.with(|shown| !shown.text.is_empty()),
+                                            move || {
+                                                text(move || shown.with(|shown| shown.text.clone()))
+                                                    .min_w(px(0.0))
+                                                    .text_sm()
+                                                    .line_height(LineHeight::Multiple(MESSAGE_LINE))
+                                                    .selectable(true)
+                                                    .text_color(move || theme().primary_foreground)
+                                            },
+                                        )),
                                 ),
                         ),
                     )
@@ -651,6 +665,41 @@ fn pictures(message: Memo<Option<Message>>) -> Vec<SharedString> {
                 .collect()
         })
     })
+}
+
+/// What a user message shows: the skill it ran, when it began with one, and
+/// the words after it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Said {
+    skill: Option<SharedString>,
+    text: SharedString,
+}
+
+/// What the reader wrote, split into the skill chip and the words after it.
+/// A line that is not a skill command stays whole text.
+fn said_parts(message: &Message) -> Said {
+    let body = said(message);
+    let Some(rest) = body.strip_prefix("/skill:") else {
+        return Said {
+            text: SharedString::from(body),
+            ..Said::default()
+        };
+    };
+    let rest = rest.trim_start();
+    let (id, text) = rest
+        .split_once(char::is_whitespace)
+        .map_or((rest, ""), |(id, text)| (id, text.trim_start()));
+    if id.is_empty() {
+        return Said {
+            text: SharedString::from(body),
+            ..Said::default()
+        };
+    }
+
+    Said {
+        skill: Some(SharedString::from(id.to_owned())),
+        text: SharedString::from(text.to_owned()),
+    }
 }
 
 /// What the reader wrote, as the transcript shows it: the message's text without
