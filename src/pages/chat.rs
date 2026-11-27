@@ -20,7 +20,7 @@ use rail::rail;
 use tool::{ROW_INSET, tool_run};
 
 /// One session's conversation. The caller keys it by the session, so
-/// switching conversations resets the draft and the scroll position.
+/// switching conversations resets the composer and the scroll position.
 pub(crate) fn pane(
     session_id: u32,
     sidebar_shown: impl Fn() -> bool + Copy + 'static,
@@ -29,7 +29,6 @@ pub(crate) fn pane(
     show_files: impl Fn() + Copy + 'static,
     changes_open: Signal<bool>,
 ) -> View {
-    let draft = signal(String::new());
     // What the reader folded open or away: a reply read with its thought open
     // starts in it, and a call shows its output where the store left it open.
     let folds = Folds::of(session_id);
@@ -106,7 +105,7 @@ pub(crate) fn pane(
                             column(
                                 view()
                                     .w(move || Length::from(percentage(column_share())))
-                                    .child(composer(session_id, draft)),
+                                    .child(composer(session_id)),
                                 view().w(px(sizes::RAIL)).flex_none(),
                             )
                             .flex_none(),
@@ -525,31 +524,28 @@ fn user_message(message: Memo<Option<Message>>) -> impl IntoElement {
                                 .rounded(move || theme().radius)
                                 .bg(tokens::bubble)
                                 .p_2()
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_baseline()
-                                        .gap_2()
-                                        .child(when(
-                                            move || shown.with(|shown| shown.skill.is_some()),
-                                            move || {
-                                                skill::label(shown.with(|shown| {
-                                                    shown.skill.clone().unwrap_or_default()
-                                                }))
-                                            },
-                                        ))
-                                        .child(when(
-                                            move || shown.with(|shown| !shown.text.is_empty()),
-                                            move || {
-                                                text(move || shown.with(|shown| shown.text.clone()))
+                                .child(view().flex_row().flex_wrap().items_start().gap_2().child(
+                                    each(
+                                        move || shown.get().parts,
+                                        |(at, _)| *at,
+                                        |part, _| {
+                                            let (_, part) = part.get();
+                                            match part {
+                                                SaidPart::Skill(id) => {
+                                                    skill::label(id).into_element()
+                                                }
+                                                SaidPart::Words(words) => text(words)
                                                     .min_w(px(0.0))
+                                                    .py(px(2.0))
                                                     .text_sm()
                                                     .line_height(LineHeight::Multiple(MESSAGE_LINE))
                                                     .selectable(true)
                                                     .text_color(move || theme().primary_foreground)
-                                            },
-                                        )),
-                                ),
+                                                    .into_element(),
+                                            }
+                                        },
+                                    ),
+                                )),
                         ),
                     )
                     .child(
@@ -667,39 +663,41 @@ fn pictures(message: Memo<Option<Message>>) -> Vec<SharedString> {
     })
 }
 
-/// What a user message shows: the skill it ran, when it began with one, and
-/// the words after it.
+/// What a user message shows, piece by piece: the words, and each skill's chip
+/// where the reader put it. Each piece keeps where it stands, its key in the
+/// list that draws it.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Said {
-    skill: Option<SharedString>,
-    text: SharedString,
+    parts: Vec<(usize, SaidPart)>,
 }
 
-/// What the reader wrote, split into the skill chip and the words after it.
-/// A line that is not a skill command stays whole text.
+/// One piece of what a user message shows.
+#[derive(Clone, Debug, PartialEq)]
+enum SaidPart {
+    Words(SharedString),
+    Skill(SharedString),
+}
+
+/// What the reader wrote, in the pieces the transcript draws: each `/skill:<id>`
+/// command becomes a chip in its place among the words.
 fn said_parts(message: &Message) -> Said {
     let body = said(message);
-    let Some(rest) = body.strip_prefix("/skill:") else {
-        return Said {
-            text: SharedString::from(body),
-            ..Said::default()
+    let mut parts = Vec::new();
+    for part in aedt_bridge::say_parts(&body) {
+        let part = match part {
+            aedt_bridge::SayPart::Words(words) => {
+                let words = words.trim();
+                if words.is_empty() {
+                    continue;
+                }
+                SaidPart::Words(SharedString::from(words.to_owned()))
+            }
+            aedt_bridge::SayPart::Skill(id) => SaidPart::Skill(SharedString::from(id)),
         };
-    };
-    let rest = rest.trim_start();
-    let (id, text) = rest
-        .split_once(char::is_whitespace)
-        .map_or((rest, ""), |(id, text)| (id, text.trim_start()));
-    if id.is_empty() {
-        return Said {
-            text: SharedString::from(body),
-            ..Said::default()
-        };
+        parts.push((parts.len(), part));
     }
 
-    Said {
-        skill: Some(SharedString::from(id.to_owned())),
-        text: SharedString::from(text.to_owned()),
-    }
+    Said { parts }
 }
 
 /// What the reader wrote, as the transcript shows it: the message's text without

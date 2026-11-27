@@ -22,6 +22,45 @@ use crate::{front::AgentBridge, models::connector};
 pub use crate::models::{Kind, Provider};
 pub use rig_basics::skills::{Skill as DiscoveredSkill, discover as discover_skills};
 
+/// One piece of a message the composer wrote: the words between the skills, and
+/// each skill where the reader put it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SayPart {
+    /// The words, as the reader wrote them.
+    Words(String),
+    /// A skill's id, standing where the reader put its chip.
+    Skill(String),
+}
+
+/// `text` piece by piece: each `/skill:<id>` command the composer wrote becomes a
+/// [`SayPart::Skill`] in its place among the words, and one of the spaces beside
+/// it goes with it, as a chip stands as a word of its own. Words that are only
+/// white space are left out.
+pub fn say_parts(text: &str) -> Vec<SayPart> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("/skill:") {
+        let after = &rest[at + "/skill:".len()..];
+        let end = after.find(char::is_whitespace).unwrap_or(after.len());
+        let id = &after[..end];
+        if id.is_empty() {
+            break;
+        }
+        let words = &rest[..at];
+        let mut tail = &after[end..];
+        if words.ends_with(char::is_whitespace) && tail.starts_with(char::is_whitespace) {
+            tail = &tail[tail.chars().next().map_or(0, char::len_utf8)..];
+        }
+        parts.push(SayPart::Words(words.to_owned()));
+        parts.push(SayPart::Skill(id.to_owned()));
+        rest = tail;
+    }
+    parts.push(SayPart::Words(rest.to_owned()));
+    parts.retain(|part| !matches!(part, SayPart::Words(words) if words.trim().is_empty()));
+
+    parts
+}
+
 /// What the agent reports while a reply happens, for the session whose reply
 /// it is.
 #[derive(Clone, Debug, PartialEq)]

@@ -104,21 +104,45 @@ pub(super) struct Pending {
     pub(super) text: String,
     /// The files the message carries, as the reader picked them.
     pub(super) files: Vec<PathBuf>,
+    /// The folder the session works in: where its own skills are found.
+    pub(super) root: Option<PathBuf>,
 }
 
 impl Pending {
     /// The message its agent takes: the reader's words, then each file's path
     /// and, for an image, the image itself.
     pub(super) fn message(&self) -> RigIncoming {
-        // The app owns the composer's slash menu. Only its `/skill:` line is
-        // the harness's skill command, which sends the skill's body and path;
+        // The app owns the composer's slash menu. Only its `/skill:` lines are
+        // the harness's skill commands, which send the skills' bodies and paths;
         // every other line that starts with `/`, such as `/xxxx`, is the
         // reader's text for the model.
         let text = self.text.trim();
-        let mut message = RigIncoming::new(text, DeliveryMode::Steer);
-        if !text.starts_with("/skill:") {
-            message = message.literal();
-        }
+        let parts = crate::say_parts(text);
+        let skills: Vec<&str> = parts
+            .iter()
+            .filter_map(|part| match part {
+                crate::SayPart::Skill(id) => Some(id.as_str()),
+                crate::SayPart::Words(_) => None,
+            })
+            .collect();
+        let words: String = parts
+            .iter()
+            .filter_map(|part| match part {
+                crate::SayPart::Words(words) => Some(words.as_str()),
+                crate::SayPart::Skill(_) => None,
+            })
+            .collect();
+        // One skill at the head of the message is the agent's own `/skill:` line,
+        // as it always was; any other place, or more than one, is composed here,
+        // as its command takes a single name.
+        let at_head = skills.len() == 1 && text.starts_with("/skill:");
+        let mut message = match at_head {
+            true => RigIncoming::new(text, DeliveryMode::Steer),
+            false => match self.skills_message(&skills, words.trim()) {
+                Some(composed) => RigIncoming::new(composed, DeliveryMode::Steer).literal(),
+                None => RigIncoming::new(text, DeliveryMode::Steer).literal(),
+            },
+        };
         for file in &self.files {
             // The path goes in every time, so the model reads where the file
             // is even when its content does not follow.
@@ -133,6 +157,42 @@ impl Pending {
 
         message
     }
+
+    /// What a message of several skills runs: each one's body, as its own
+    /// `/skill:` line would send it, then the reader's words. `None` when there
+    /// is one skill at most, or one of them cannot be read: the agent's own
+    /// command takes the message then.
+    fn skills_message(&self, skills: &[&str], words: &str) -> Option<String> {
+        if skills.is_empty() {
+            return None;
+        }
+        let root = self.root.as_ref()?;
+        let mut roots = vec![root.join(".agents").join("skills")];
+        if let Some(home) = home_dir() {
+            roots.push(home.join(".agents").join("skills"));
+        }
+        let (found, _problems) = crate::discover_skills(&roots);
+        let mut bodies = Vec::new();
+        for id in skills {
+            let skill = found.iter().find(|skill| skill.name == *id)?;
+            bodies.push(rig_basics::skills::message(skill, "").ok()?);
+        }
+        let mut composed = bodies.join("\n\n");
+        if !words.is_empty() {
+            composed.push_str("\n\n");
+            composed.push_str(words);
+        }
+
+        Some(composed)
+    }
+}
+
+/// Where the reader's own skills are kept: `~/.agents/skills`, as the composer
+/// lists them.
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
 }
 
 /// How a message names `file`: its path, as the reader picked it.
@@ -223,7 +283,7 @@ fn receive(
                 commands.entity(agent).insert(ModelChoice(model));
                 // The tools read and run in the session's workspace, and in
                 // the app's own directory while it has none.
-                match root {
+                match root.clone() {
                     Some(root) => commands.entity(agent).insert(WorkDir(root)),
                     None => commands.entity(agent).remove::<WorkDir>(),
                 };
@@ -232,6 +292,7 @@ fn receive(
                     note,
                     text,
                     files,
+                    root,
                 });
             }
             Command::SetModel { session, model } => {

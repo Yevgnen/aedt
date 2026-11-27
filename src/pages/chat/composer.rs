@@ -3,70 +3,96 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use aedt_bridge::{McpState, McpStatus};
 use aedt_provider::Effort;
 use aedt_settings as settings;
 use aedt_store as store;
-use aedt_ui::{attachment, button, icon, input, menu, sizes, skill, surface, tokens};
-use nsh_base::{SubmenuEvent, theme};
+use aedt_ui::{attachment, button, icon, menu, sizes, surface, tokens};
+use nsh_base::{
+    SubmenuEvent,
+    rich_editor::{
+        extensions::suggestion::{
+            SuggestionRange, SuggestionState, insert_mention, suggestion_state,
+        },
+        model::Attrs,
+        view::{EditorSession, rich_editor},
+    },
+    theme,
+};
 use nsh_core::{file_dialog::OpenDialog, keymap::When, prelude::*};
+use serde_json::Value;
 
+mod prompt;
 mod skills;
 
-pub(super) fn composer(session_id: u32, draft: Signal<String>) -> impl IntoElement {
+pub(super) fn composer(session_id: u32) -> impl IntoElement {
+    let Some(editor) = prompt::session() else {
+        return view()
+            .pb_2()
+            .child(menu::note("The composer could not be made."));
+    };
     // The files the next message carries, in the order they were picked.
     let files = signal(Vec::<PathBuf>::new());
-    // The skill the next message runs, chosen from the composer's slash menu.
-    let skill = signal(Option::<skills::Skill>::None);
+    // What the next message sends, as it will send it: the skills the reader
+    // put among the words, then the words.
+    let draft = signal(String::new());
     let can_send = move || {
-        !draft.with(|draft| draft.trim().is_empty())
-            || files.with(|files| !files.is_empty())
-            || skill.with(Option::is_some)
+        !draft.with(|draft| draft.trim().is_empty()) || files.with(|files| !files.is_empty())
     };
-    let submit = move || {
-        let text = draft.get_untracked();
-        let attached = files.get_untracked();
-        let selected = skill.get_untracked();
-        if text.trim().is_empty() && attached.is_empty() && selected.is_none() {
-            return;
+    let field = element_ref();
+    let submit = {
+        let editor = editor.clone();
+        move || {
+            let text = draft.get_untracked();
+            let attached = files.get_untracked();
+            if text.trim().is_empty() && attached.is_empty() {
+                return;
+            }
+            aedt_bridge::ask(session_id, &text, &attached);
+            files.set(Vec::new());
+            draft.set(String::new());
+            prompt::clear(&editor);
         }
-        let text = match selected {
-            Some(skill) if text.trim().is_empty() => format!("/skill:{}", skill.id),
-            Some(skill) => format!("/skill:{} {text}", skill.id),
-            None => text,
-        };
-        aedt_bridge::ask(session_id, &text, &attached);
-        draft.set(String::new());
-        files.set(Vec::new());
-        skill.set(None);
     };
     // Why a voice attempt failed; the status bar under the card shows it until
     // it has been read.
     let notice = signal(Option::<SharedString>::None);
-    // What the microphone wrote down goes into the draft, on a line of its own
-    // when the draft already has words.
-    effect(move || {
-        let voice = aedt_bridge::voice::state().get();
+    // What the microphone wrote down joins the words at the caret, after a
+    // space while the words before it do not end in one.
+    effect({
+        let editor = editor.clone();
+        move || {
+            let voice = aedt_bridge::voice::state().get();
 
-        if let Some(heard) = voice.heard.clone() {
-            draft.update(|draft| speak(draft, heard.as_str()));
-            aedt_bridge::voice::take();
-        }
-        if voice.error != notice.get_untracked() {
-            let error = voice.error.clone();
-            notice.set(error.clone());
-            if error.is_some() {
-                set_timeout(Duration::from_secs(6), aedt_bridge::voice::take);
+            if let Some(heard) = voice.heard.clone() {
+                let said = prompt::words(editor.state().doc());
+                let mut words = String::new();
+                if !said.is_empty() && !said.ends_with(char::is_whitespace) {
+                    words.push(' ');
+                }
+                words.push_str(&heard);
+                prompt::type_words(&editor, &words);
+                aedt_bridge::voice::take();
+            }
+            if voice.error != notice.get_untracked() {
+                let error = voice.error.clone();
+                notice.set(error.clone());
+                if error.is_some() {
+                    set_timeout(Duration::from_secs(6), aedt_bridge::voice::take);
+                }
             }
         }
     });
-    // Opening a conversation puts the reader in the composer: the field takes
+    // Opening a conversation puts the reader in the composer: the editor takes
     // the keys once it is on screen.
-    let field = element_ref();
-    set_timeout(Duration::from_millis(50), move || field.focus());
-    // How many times the field has been made. A field made after the file
+    set_timeout(Duration::from_millis(50), {
+        let editor = editor.clone();
+        move || editor.focus()
+    });
+    // How many times the editor has been made. An editor made after the file
     // panel is gone comes back in its own box, and takes the keys there: the
     // one the pick left behind can sit out of it, drawn at the top of the
     // pane's content where a press no longer reaches it.
@@ -77,9 +103,9 @@ pub(super) fn composer(session_id: u32, draft: Signal<String>) -> impl IntoEleme
         .gap_2()
         .child(composer_card(
             session_id,
+            editor,
             draft,
             files,
-            skill,
             can_send,
             submit,
             ComposerHandle { field, made },
@@ -200,19 +226,11 @@ fn server_row(server: ReadSignal<McpStatus>) -> impl IntoElement {
         )
 }
 
-/// `words` added to `draft`, after a space while the draft already has some.
-fn speak(draft: &mut String, words: &str) {
-    if !draft.is_empty() && !draft.ends_with(char::is_whitespace) {
-        draft.push(' ');
-    }
-    draft.push_str(words);
-}
-
-/// The floating composer: a rounded card whose input sits on top and whose
+/// The floating composer: a rounded card whose words sit on top and whose
 /// round send button sits in the toolbar row below. The card is the frame:
-/// the input itself is borderless, and the card's own edge is a whisper with a
+/// the editor inside is borderless, and the card's own edge is a whisper with a
 /// shadow under it, not a ring that lights up.
-/// The field's handle and the generation that keeps it in the card, kept
+/// The editor's handle and the generation that keeps it in the card, kept
 /// together as `composer_card` passes them on.
 #[derive(Clone, Copy)]
 struct ComposerHandle {
@@ -222,32 +240,59 @@ struct ComposerHandle {
 
 fn composer_card(
     session_id: u32,
+    editor: EditorSession,
     draft: Signal<String>,
     files: Signal<Vec<PathBuf>>,
-    skill: Signal<Option<skills::Skill>>,
     can_send: impl Fn() -> bool + Copy + 'static,
-    submit: impl Fn() + Copy + 'static,
+    submit: impl Fn() + Clone + 'static,
     handle: ComposerHandle,
 ) -> impl IntoElement {
     let ComposerHandle { field, made } = handle;
-    // Where the caret is, in UTF-16 units, as the field reports it: the slash
-    // menu narrows to the token the caret is in, not to the end of the draft.
-    let caret = signal(0u32);
-    let slash = computed(move || Slash::at(&draft.get(), caret.get()));
+    // What the editor holds changed: the menu reads the suggestion the slash
+    // brings from it, and the message the card sends from the same commit.
+    let rev = signal(0u64);
+    let slash = {
+        let editor = editor.clone();
+        computed(move || {
+            rev.get();
+            suggestion_state(&editor.state(), prompt::SLASH)
+        })
+    };
+    // The menu the query opens, and closes when the trigger leaves the words.
     let slash_open = signal(false);
     effect(move || {
-        let show = slash.with(Option::is_some);
+        let show = slash.with(|slash| slash.as_ref().is_some_and(|slash| slash.active));
         if show != slash_open.get_untracked() {
             slash_open.set(show);
         }
     });
     let skills = skills::load(store::session_path(session_id).as_deref().map(Path::new));
+    // Whether the editor holds the keyboard focus: Return sends the message then,
+    // and nowhere else in the window.
+    let focused = signal(true);
+    effect({
+        let submit = submit.clone();
+        move || {
+            if !focused.get() || slash_open.get() {
+                return;
+            }
+            let submit = submit.clone();
+            on_key_with(
+                "enter",
+                KeyOptions {
+                    when: When::Always,
+                    repeat: false,
+                    for_focus: true,
+                    ..Default::default()
+                },
+                move |_| submit(),
+            );
+        }
+    });
 
     surface::card(surface::Surface::Composer)
         .p(px(sizes::CARD_PADDING))
-        .child(slash_menu(
-            draft, caret, slash, slash_open, skills, skill, field,
-        ))
+        .child(slash_menu(editor.clone(), slash, slash_open, skills))
         .child(
             view()
                 .relative()
@@ -272,33 +317,33 @@ fn composer_card(
                     view()
                         .flex_row()
                         .items_start()
-                        .gap_2()
-                        .child(when(
-                            move || skill.with(Option::is_some),
+                        .child(view().flex_1().min_w(px(0.0)).child(dynamic({
+                            let editor = editor.clone();
                             move || {
-                                let name = skill.with(|skill| {
-                                    skill
-                                        .as_ref()
-                                        .map(|skill| SharedString::from(skill.id.clone()))
-                                        .unwrap_or_default()
-                                });
-                                skill::chip(name, move || {
-                                    skill.set(None);
-                                    field.focus();
+                                let made = made.get();
+                                let editor = editor.clone();
+                                let shown = editor.clone();
+                                untracked(|| {
+                                    rich_editor()
+                                        .editor(editor)
+                                        .placeholder("Ask anything, explore together")
+                                        .accessibility_label("Message")
+                                        .auto_focus(true)
+                                        .classes(prompt::classes())
+                                        .element_ref(&field)
+                                        .min_h(px(sizes::COMPOSER_MIN))
+                                        .key(format!("composer-{made}"))
+                                        .on_change(move |_: &_| {
+                                            rev.update(|rev| *rev += 1);
+                                            draft.set(prompt::message(shown.state().doc()));
+                                        })
+                                        .on_selection_change(move |_: &_| {
+                                            rev.update(|rev| *rev += 1)
+                                        })
+                                        .on_focus(move || focused.set(true))
+                                        .on_blur(move || focused.set(false))
                                 })
-                            },
-                        ))
-                        .child(view().flex_1().min_w(px(0.0)).child(dynamic(move || {
-                            let made = made.get();
-                            untracked(|| {
-                                input::composer(draft, submit, move |selection| {
-                                    caret.set(selection.start);
-                                })
-                                .label("Message")
-                                .auto_focus(true)
-                                .element_ref(&field)
-                                .key(format!("composer-{made}"))
-                            })
+                            }
                         }))),
                 )
                 .child(
@@ -309,7 +354,7 @@ fn composer_card(
                         .gap_2()
                         // The files a message carries start at the row's left
                         // end: the send stays alone at its right.
-                        .child(attach_button(files, field, made))
+                        .child(attach_button(files, editor, made))
                         .child(
                             view()
                                 .flex_row()
@@ -337,79 +382,16 @@ fn composer_card(
         )
 }
 
-/// The slash token the caret is in: `/` at the start of a word, and what has
-/// been typed after it up to the caret.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Slash {
-    /// Where the `/` starts, in bytes.
-    start: usize,
-    /// Where the token ends, in bytes: the next whitespace, or the draft's end.
-    end: usize,
-    /// What follows the `/`, up to the caret.
-    query: String,
-}
-
-impl Slash {
-    fn at(text: &str, caret: u32) -> Option<Self> {
-        let caret = byte_offset(text, caret);
-        let mut start = 0;
-        for (index, ch) in text.char_indices() {
-            if index >= caret {
-                break;
-            }
-            if ch.is_whitespace() {
-                start = index + ch.len_utf8();
-            }
-        }
-        if caret <= start || !text[start..].starts_with('/') {
-            return None;
-        }
-        let end = text[caret..]
-            .find(char::is_whitespace)
-            .map_or(text.len(), |offset| caret + offset);
-        let query = &text[start + 1..caret];
-        let query = query.strip_prefix("skill:").unwrap_or(query);
-
-        Some(Self {
-            start,
-            end,
-            query: query.to_owned(),
-        })
-    }
-}
-
-/// The byte at `utf16` in `text`, the units an input reports its caret in.
-fn byte_offset(text: &str, utf16: u32) -> usize {
-    let mut units = 0;
-    for (index, ch) in text.char_indices() {
-        if units == utf16 {
-            return index;
-        }
-        units += ch.len_utf16() as u32;
-        if units > utf16 {
-            return index;
-        }
-    }
-    text.len()
-}
-
-fn utf16_len(text: &str) -> u32 {
-    text.encode_utf16().count() as u32
-}
-
-/// The menu above the composer while the caret is in a slash token. Its first
+/// The menu above the composer while the reader types a slash in it. Its first
 /// section lists the skills the reader and the conversation's workspace have;
-/// the query narrows them anywhere in the id, and choosing one takes the token
-/// out and puts the skill chip before the field. The keys walk the rows while
+/// the query narrows them anywhere in the id, and choosing one puts the skill's
+/// chip where the reader typed it, among the words. The keys walk the rows while
 /// it shows: Control+P up, Control+N down, Return for the row the walk is on.
 fn slash_menu(
-    draft: Signal<String>,
-    caret: Signal<u32>,
-    slash: Memo<Option<Slash>>,
+    editor: EditorSession,
+    slash: Memo<Option<Arc<SuggestionState>>>,
     open: Signal<bool>,
     skills: Vec<skills::Skill>,
-    selected: Signal<Option<skills::Skill>>,
-    field: ElementRef,
 ) -> impl IntoElement {
     // A handle per skill's row, by the skill's id: the walk brings the row it
     // moved to into view, as the catalog is longer than the menu's height.
@@ -419,16 +401,21 @@ fn slash_menu(
             .map(|skill| (skill.id.clone(), element_ref()))
             .collect::<Vec<(String, ElementRef)>>(),
     );
-    let choices = computed(move || {
-        let query = slash.with(|slash| {
+    let query = computed(move || {
+        slash.with(|slash| {
             slash
                 .as_ref()
-                .map(|slash| slash.query.to_lowercase())
+                .and_then(|slash| slash.query.clone())
                 .unwrap_or_default()
-        });
+                .to_lowercase()
+        })
+    });
+    let choices = computed(move || {
+        let query = query.get();
+        let query = query.strip_prefix("skill:").unwrap_or(query.as_str());
         skills
             .iter()
-            .filter(|skill| skills::matches(skill, &query))
+            .filter(|skill| skills::matches(skill, query))
             .cloned()
             .collect::<Vec<_>>()
     });
@@ -458,96 +445,95 @@ fn slash_menu(
         }
     });
     // The keys walk the rows while the menu shows them. They are bound while
-    // it is open only, so the field keeps its Return for sending otherwise.
-    effect(move || {
-        if !open.get() {
-            return;
-        }
-        let keys = KeyOptions {
-            when: When::Always,
-            repeat: true,
-            for_focus: true,
-            ..Default::default()
-        };
-        let step = move |up: bool| {
-            let count = choices.with(Vec::len);
-            if count == 0 {
+    // it is open only, so the editor keeps its Return for sending otherwise.
+    effect({
+        let editor = editor.clone();
+        move || {
+            if !open.get() {
                 return;
             }
-            let at = active.get_untracked();
-            let next = if up {
-                at.saturating_sub(1)
-            } else {
-                (at + 1).min(count - 1)
+            let keys = KeyOptions {
+                when: When::Always,
+                repeat: true,
+                for_focus: true,
+                ..Default::default()
             };
-            active.set(next);
-        };
-        on_key_with("ctrl+p", keys, move |_| step(true));
-        on_key_with("ctrl+n", keys, move |_| step(false));
-        if choices.with(Vec::is_empty) {
-            return;
-        }
-        on_key_with(
-            "enter",
-            KeyOptions {
-                repeat: false,
-                ..keys
-            },
-            move |_| {
-                let walked = choices.with(|choices| choices.get(active.get_untracked()).cloned());
-                if let Some(walked) = walked {
-                    choose_skill(draft, caret, slash, walked, selected, field);
+            let step = move |up: bool| {
+                let count = choices.with(Vec::len);
+                if count == 0 {
+                    return;
                 }
-            },
-        );
+                let at = active.get_untracked();
+                let next = if up {
+                    at.saturating_sub(1)
+                } else {
+                    (at + 1).min(count - 1)
+                };
+                active.set(next);
+            };
+            on_key_with("ctrl+p", keys, move |_| step(true));
+            on_key_with("ctrl+n", keys, move |_| step(false));
+            if choices.with(Vec::is_empty) {
+                return;
+            }
+            let editor = editor.clone();
+            on_key_with(
+                "enter",
+                KeyOptions {
+                    repeat: false,
+                    ..keys
+                },
+                move |_| {
+                    let walked =
+                        choices.with(|choices| choices.get(active.get_untracked()).cloned());
+                    if let Some(walked) = walked {
+                        place(editor.clone(), &walked);
+                    }
+                },
+            );
+        }
     });
 
-    let content =
-        view()
-            .role(AccessibilityRole::Menu)
-            .min_w(px(sizes::PICKER_MIN_W))
-            .gap_1()
-            .child(menu::heading("Skills"))
-            .child(when(
-                move || choices.with(Vec::is_empty),
-                move || menu::note("No skills found"),
-            ))
-            .child(
-                scroll()
-                    .max_h(px(sizes::SKILLS_MAX_H))
-                    .scrollbar(false)
-                    .child(each(
-                        move || choices.get(),
-                        |skill| skill.id.clone(),
-                        move |skill, at| {
-                            let (chosen, id, source) = skill.with(|skill| {
-                                (
-                                    skill.clone(),
-                                    skill.id.clone(),
-                                    SharedString::from(skill.source.label()),
-                                )
-                            });
-                            let row = rows
-                                .iter()
-                                .find(|(known, _)| *known == id)
-                                .map(|(_, row)| *row);
-                            let lit = move || active.get() == at.get();
-                            let entry = menu::entry(
-                                icon::sparkle(14.0),
-                                SharedString::from(id),
-                                source,
-                                lit,
+    let content = view()
+        .role(AccessibilityRole::Menu)
+        .min_w(px(sizes::PICKER_MIN_W))
+        .gap_1()
+        .child(menu::heading("Skills"))
+        .child(when(
+            move || choices.with(Vec::is_empty),
+            move || menu::note("No skills found"),
+        ))
+        .child(
+            scroll()
+                .max_h(px(sizes::SKILLS_MAX_H))
+                .scrollbar(false)
+                .child(each(
+                    move || choices.get(),
+                    |skill| skill.id.clone(),
+                    move |skill, at| {
+                        let (chosen, id, source) = skill.with(|skill| {
+                            (
+                                skill.clone(),
+                                skill.id.clone(),
+                                SharedString::from(skill.source.label()),
                             )
-                            .on_press(move || {
-                                choose_skill(draft, caret, slash, chosen.clone(), selected, field)
-                            });
-                            match row {
-                                Some(row) => entry.element_ref(&row),
-                                None => entry,
-                            }
-                        },
-                    )),
-            );
+                        });
+                        let row = rows
+                            .iter()
+                            .find(|(known, _)| *known == id)
+                            .map(|(_, row)| *row);
+                        let lit = move || active.get() == at.get();
+                        let editor = editor.clone();
+                        let entry =
+                            menu::entry(icon::sparkle(14.0), SharedString::from(id), source, lit)
+                                .on_press(move || place(editor.clone(), &chosen));
+                        match row {
+                            Some(row) => entry.element_ref(&row),
+                            None => entry,
+                        }
+                    },
+                )),
+        );
 
     menu::popover(
         open,
@@ -558,40 +544,36 @@ fn slash_menu(
     )
 }
 
-fn choose_skill(
-    draft: Signal<String>,
-    caret: Signal<u32>,
-    slash: Memo<Option<Slash>>,
-    chosen: skills::Skill,
-    selected: Signal<Option<skills::Skill>>,
-    field: ElementRef,
-) {
-    let Some(token) = slash.get_untracked() else {
+/// Puts `chosen`'s chip over the slash token the reader typed, as a mention
+/// among the words, and leaves the caret after it, ready for what the skill
+/// runs on.
+fn place(editor: EditorSession, chosen: &skills::Skill) {
+    let state = editor.state();
+    let Some(slash) = suggestion_state(&state, prompt::SLASH).filter(|slash| slash.active) else {
         return;
     };
-    let text = draft.get_untracked();
-    let next = format!("{}{}", &text[..token.start], &text[token.end..]);
-    let next_caret = utf16_len(&next[..token.start]);
 
-    draft.set(next);
-    caret.set(next_caret);
-    selected.set(Some(chosen));
-    field.focus();
-    // The value and the caret arrive in the same commit; setting the selection
-    // after it keeps the caret after the space, ready for the arguments.
-    set_timeout(Duration::from_millis(0), move || {
-        field.set_selection(next_caret, next_caret);
-    });
+    let mut attrs = Attrs::new();
+    attrs.insert("id".to_owned(), Value::from(chosen.id.clone()));
+    let range = SuggestionRange::new(slash.range.from, slash.range.to);
+    let mut placed = None;
+    if insert_mention(prompt::SKILL, range, attrs)(&state, Some(&mut |tr| placed = Some(tr)))
+        && let Some(tr) = placed
+    {
+        let _ = editor.dispatch(tr);
+    }
+    editor.focus();
 }
 
 /// The button that opens the file dialog: what it picks joins the next message,
-/// and the field takes the keys back once the dialog closes.
+/// and the editor takes the keys back once the dialog closes.
 fn attach_button(
     files: Signal<Vec<PathBuf>>,
-    field: ElementRef,
+    editor: EditorSession,
     made: Signal<u32>,
 ) -> impl IntoElement {
     button::quiet_icon(icon::plus(16.0), "Attach files").on_press(move || {
+        let editor = editor.clone();
         let picked = pick_paths(OpenDialog::files().multiple(true).button_label("Attach"));
         spawn(async move {
             match picked.await {
@@ -605,14 +587,14 @@ fn attach_button(
                 Ok(None) => {}
                 Err(why) => eprintln!("attachment: the file dialog failed: {why}"),
             }
-            // The panel hands the window back as its sheet ends, and the field
+            // The panel hands the window back as its sheet ends, and the editor
             // it left behind can sit out of its box: drawn at the top of the
             // pane's content, and deaf to presses where it should be. Making
-            // the field again puts it back in the card, and `auto_focus` gives
+            // the editor again puts it back in the card, and `auto_focus` gives
             // it the keys there; the ask below is the spare for a hand-back
             // that lands after the new one is made.
             made.update(|made| *made += 1);
-            set_timeout(Duration::from_millis(300), move || field.focus());
+            set_timeout(Duration::from_millis(300), move || editor.focus());
         });
     })
 }
