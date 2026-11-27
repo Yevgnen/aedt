@@ -32,3 +32,11 @@ nsh-platform-linux = "0.7.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = "0.7.1"
+
+# `nsh-base` with a line for the hard break that ends a textblock: a paragraph
+# ending in Shift+Return keeps the line the break starts, as a browser's `<br>`
+# at the end of a paragraph has one, so the caret moves there and the block
+# grows. The change is in `vendor/nsh-base/src/rich_editor/view/render.rs`
+# (`inline_of`); drop this patch once a published `nsh-base` has it.
+[patch.crates-io]
+nsh-base = { path = "vendor/nsh-base" }
