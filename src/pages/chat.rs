@@ -256,28 +256,35 @@ fn header(
             .text_color(move || theme().foreground),
         )
         // The changes panel's toggle stands at the window's right end, just
-        // before the mark that opens the workspace in Zed.
-        .child(changes::toggle(
-            move || store::session_path(session_id),
-            changes_open,
-        ))
-        // The workspace opens in Zed at the window's right end, beside the
-        // toggle that shows the files; while the files show, the panel's own
-        // top row carries both marks.
-        .child(when(
-            move || !files_shown(),
-            move || {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .child(zed::button(move || store::session_path(session_id)))
-                    .child(
-                        button::ghost_icon(icon::panel_right(14.0), "Show the files")
-                            .on_press(show_files),
-                    )
-            },
-        ))
+        // before the mark that opens the workspace in Zed, then the toggle that
+        // shows the files: one row, so each pair keeps the same gap.
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(changes::toggle(
+                    move || store::session_path(session_id),
+                    changes_open,
+                ))
+                // The workspace opens in Zed at the window's right end, beside
+                // the toggle that shows the files; while the files show, the
+                // panel's own top row carries both marks.
+                .child(when(
+                    move || !files_shown(),
+                    move || {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(zed::button(move || store::session_path(session_id)))
+                            .child(
+                                button::ghost_icon(icon::panel_right(14.0), "Show the files")
+                                    .on_press(show_files),
+                            )
+                    },
+                )),
+        )
 }
 
 fn timeline_view(
