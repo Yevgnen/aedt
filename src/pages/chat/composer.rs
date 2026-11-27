@@ -2,6 +2,7 @@
 //! next reply asks.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use aedt_bridge::{McpState, McpStatus};
@@ -10,7 +11,7 @@ use aedt_settings as settings;
 use aedt_store as store;
 use aedt_ui::{attachment, button, icon, input, menu, sizes, skill, surface, tokens};
 use nsh_base::{SubmenuEvent, theme};
-use nsh_core::{file_dialog::OpenDialog, prelude::*};
+use nsh_core::{file_dialog::OpenDialog, keymap::When, prelude::*};
 
 mod skills;
 
@@ -399,7 +400,8 @@ fn utf16_len(text: &str) -> u32 {
 /// The menu above the composer while the caret is in a slash token. Its first
 /// section lists the skills the reader and the conversation's workspace have;
 /// the query narrows them anywhere in the id, and choosing one takes the token
-/// out and puts the skill chip before the field.
+/// out and puts the skill chip before the field. The keys walk the rows while
+/// it shows: Control+P up, Control+N down, Return for the row the walk is on.
 fn slash_menu(
     draft: Signal<String>,
     caret: Signal<u32>,
@@ -409,6 +411,14 @@ fn slash_menu(
     selected: Signal<Option<skills::Skill>>,
     field: ElementRef,
 ) -> impl IntoElement {
+    // A handle per skill's row, by the skill's id: the walk brings the row it
+    // moved to into view, as the catalog is longer than the menu's height.
+    let rows = Rc::new(
+        skills
+            .iter()
+            .map(|skill| (skill.id.clone(), element_ref()))
+            .collect::<Vec<(String, ElementRef)>>(),
+    );
     let choices = computed(move || {
         let query = slash.with(|slash| {
             slash
@@ -422,37 +432,122 @@ fn slash_menu(
             .cloned()
             .collect::<Vec<_>>()
     });
-
-    let content = view()
-        .role(AccessibilityRole::Menu)
-        .min_w(px(sizes::PICKER_MIN_W))
-        .gap_1()
-        .child(menu::heading("Skills"))
-        .child(when(
-            move || choices.with(Vec::is_empty),
-            move || menu::note("No skills found"),
-        ))
-        .child(
-            scroll()
-                .max_h(px(sizes::SKILLS_MAX_H))
-                .scrollbar(false)
-                .child(each(
-                    move || choices.get(),
-                    |skill| skill.id.clone(),
-                    move |skill, _| {
-                        let (chosen, source) =
-                            skill.with(|skill| (skill.clone(), skill.source.label()));
-                        menu::entry(
-                            icon::sparkle(14.0),
-                            SharedString::from(chosen.id.clone()),
-                            SharedString::from(source),
-                        )
-                        .on_press(move || {
-                            choose_skill(draft, caret, slash, chosen.clone(), selected, field)
-                        })
-                    },
-                )),
+    // The row the walk is on: the first the query shows, until the keys move
+    // it.
+    let active = signal(0usize);
+    // Another query, and a fresh opening, start the walk at the first row.
+    effect(move || {
+        choices.with(|_| ());
+        open.with(|_| ());
+        active.set(0);
+    });
+    // The row the walk moved to comes into view.
+    effect({
+        let rows = Rc::clone(&rows);
+        move || {
+            let walked =
+                choices.with(|choices| choices.get(active.get()).map(|skill| skill.id.clone()));
+            let row = walked.and_then(|walked| {
+                rows.iter()
+                    .find(|(id, _)| *id == walked)
+                    .map(|(_, row)| *row)
+            });
+            if let Some(row) = row {
+                row.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+            }
+        }
+    });
+    // The keys walk the rows while the menu shows them. They are bound while
+    // it is open only, so the field keeps its Return for sending otherwise.
+    effect(move || {
+        if !open.get() {
+            return;
+        }
+        let keys = KeyOptions {
+            when: When::Always,
+            repeat: true,
+            for_focus: true,
+            ..Default::default()
+        };
+        let step = move |up: bool| {
+            let count = choices.with(Vec::len);
+            if count == 0 {
+                return;
+            }
+            let at = active.get_untracked();
+            let next = if up {
+                at.saturating_sub(1)
+            } else {
+                (at + 1).min(count - 1)
+            };
+            active.set(next);
+        };
+        on_key_with("ctrl+p", keys, move |_| step(true));
+        on_key_with("ctrl+n", keys, move |_| step(false));
+        if choices.with(Vec::is_empty) {
+            return;
+        }
+        on_key_with(
+            "enter",
+            KeyOptions {
+                repeat: false,
+                ..keys
+            },
+            move |_| {
+                let walked = choices.with(|choices| choices.get(active.get_untracked()).cloned());
+                if let Some(walked) = walked {
+                    choose_skill(draft, caret, slash, walked, selected, field);
+                }
+            },
         );
+    });
+
+    let content =
+        view()
+            .role(AccessibilityRole::Menu)
+            .min_w(px(sizes::PICKER_MIN_W))
+            .gap_1()
+            .child(menu::heading("Skills"))
+            .child(when(
+                move || choices.with(Vec::is_empty),
+                move || menu::note("No skills found"),
+            ))
+            .child(
+                scroll()
+                    .max_h(px(sizes::SKILLS_MAX_H))
+                    .scrollbar(false)
+                    .child(each(
+                        move || choices.get(),
+                        |skill| skill.id.clone(),
+                        move |skill, at| {
+                            let (chosen, id, source) = skill.with(|skill| {
+                                (
+                                    skill.clone(),
+                                    skill.id.clone(),
+                                    SharedString::from(skill.source.label()),
+                                )
+                            });
+                            let row = rows
+                                .iter()
+                                .find(|(known, _)| *known == id)
+                                .map(|(_, row)| *row);
+                            let lit = move || active.get() == at.get();
+                            let entry = menu::entry(
+                                icon::sparkle(14.0),
+                                SharedString::from(id),
+                                source,
+                                lit,
+                            )
+                            .on_press(move || {
+                                choose_skill(draft, caret, slash, chosen.clone(), selected, field)
+                            });
+                            match row {
+                                Some(row) => entry.element_ref(&row),
+                                None => entry,
+                            }
+                        },
+                    )),
+            );
 
     menu::popover(
         open,

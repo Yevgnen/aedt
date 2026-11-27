@@ -221,12 +221,14 @@ pub fn option(
 
 /// A row of a menu the app fills from data, without a chosen value: a mark,
 /// its label, and the quiet note at its end that says where it came from. The
+/// row is washed while `lit` holds, as the row a keyboard's walk is on. The
 /// caller adds `.on_press`, and the row keeps the focus where it is until the
 /// press takes it, as [`option`] does.
 pub fn entry(
     mark: impl IntoElement,
     label: impl IntoReactive<SharedString>,
     suffix: impl IntoReactive<SharedString>,
+    lit: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
     crate::button::bare()
         .role(AccessibilityRole::Menuitem)
@@ -237,6 +239,13 @@ pub fn entry(
         .min_h(px(sizes::LIST_ROW))
         .px(px(sizes::LIST_ROW_INSET))
         .rounded(move || theme().radius)
+        .bg(move || {
+            if lit() {
+                theme().muted
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
         .text_color(move || theme().foreground)
         .hover(|s| s.bg(move || theme().muted))
         .active(|s| s.bg(move || theme().accent))
