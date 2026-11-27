@@ -1,7 +1,7 @@
 //! The composer: the card the reader writes in, and the model and effort the
 //! next reply asks.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use aedt_bridge::{McpState, McpStatus};
