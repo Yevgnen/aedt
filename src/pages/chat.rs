@@ -390,6 +390,9 @@ const ROW_USER: f32 = 76.0;
 /// A picture a message carried, as a message of its own: the picture, the line
 /// under it, and the air between it and the next.
 const ROW_PICTURE: f32 = sizes::PICTURE_H + 24.0;
+/// The files a message carried, as a message of their own: the line of chips,
+/// the line under them, and the air between them and the next.
+const ROW_FILES: f32 = sizes::CHIP + 24.0;
 const ROW_PART: f32 = 26.0;
 const ROW_PROSE_LINE: f32 = 20.0;
 const ROW_DIFF_HEAD: f32 = 30.0;
@@ -423,8 +426,9 @@ fn message_height(message: &Message) -> f32 {
             .iter()
             .filter(|file| attachment::is_image(Path::new(file.as_str())))
             .count() as f32;
+        let names = message.files.len() as f32 - pictures;
 
-        return ROW_USER + pictures * ROW_PICTURE;
+        return ROW_USER + pictures * ROW_PICTURE + if names > 0.0 { ROW_FILES } else { 0.0 };
     }
 
     message.parts.iter().fold(0.0, |tall, part| match part {
@@ -488,6 +492,13 @@ fn user_message(message: Memo<Option<Message>>) -> impl IntoElement {
             move || pictures(message),
             |path| path.clone(),
             move |path, _| picture_message(path, message),
+        ))
+        // The files it carried that are not pictures come next, each as its own
+        // name: the path a file was sent under is the model's to read, not the
+        // transcript's to show.
+        .child(when(
+            move || !files(message).is_empty(),
+            move || files_message(message),
         ))
         // The words the reader wrote, when there are any: a message that carried
         // files alone shows them, and no empty bubble under them.
@@ -572,8 +583,63 @@ fn picture_message(
         )
 }
 
-/// The pictures a message carried, in the order they were picked: an image
-/// shows as itself, any other file only as the path its text names.
+/// The files a message carried, as a message of its own: a chip per file, and
+/// under them the same line the message it came with carries.
+fn files_message(message: Memo<Option<Message>>) -> impl IntoElement {
+    view()
+        .w_full()
+        .gap_1()
+        // The room a message keeps from the next one, under the line it carries.
+        .pb_3()
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .justify_end()
+                .gap_2()
+                .child(each(
+                    move || files(message),
+                    |path| path.clone(),
+                    move |path, _| file_chip(path),
+                )),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .gap_1()
+                .child(message_meta(message)),
+        )
+}
+
+/// One file a message carried, called by its name: the whole path it came from
+/// is what a screen reader hears.
+fn file_chip(path: ReadSignal<SharedString>) -> impl IntoElement {
+    let picked = path.with_untracked(|path| path.clone());
+    let name = attachment::file_name(Path::new(picked.as_str()));
+
+    attachment::file(name).optional_label(Some(picked))
+}
+
+/// The files a message carried that are not pictures, in the order they were
+/// picked: the transcript names each one, without the path it was sent under.
+fn files(message: Memo<Option<Message>>) -> Vec<SharedString> {
+    message.with(|message| {
+        message.as_ref().map_or_else(Vec::new, |message| {
+            message
+                .files
+                .iter()
+                .filter(|file| !attachment::is_image(Path::new(file.as_str())))
+                .cloned()
+                .collect()
+        })
+    })
+}
+
+/// The pictures a message carried, in the order they were picked.
 fn pictures(message: Memo<Option<Message>>) -> Vec<SharedString> {
     message.with(|message| {
         message.as_ref().map_or_else(Vec::new, |message| {
@@ -588,23 +654,18 @@ fn pictures(message: Memo<Option<Message>>) -> Vec<SharedString> {
 }
 
 /// What the reader wrote, as the transcript shows it: the message's text without
-/// the paths of the pictures it shows as messages of their own. Another file
-/// keeps its path in the text, which is all the transcript has of it.
+/// the paths of the files it shows as messages of their own. The paths stay in
+/// the text the model reads, where they say where each file came from.
 fn said(message: &Message) -> String {
     let body = message.body();
-    let pictures: Vec<&str> = message
-        .files
-        .iter()
-        .map(SharedString::as_str)
-        .filter(|file| attachment::is_image(Path::new(file)))
-        .collect();
-    if pictures.is_empty() {
+    if message.files.is_empty() {
         return body;
     }
 
+    let carried: Vec<&str> = message.files.iter().map(SharedString::as_str).collect();
     let mut kept: Vec<&str> = body
         .lines()
-        .filter(|line| !pictures.contains(line))
+        .filter(|line| !carried.contains(line))
         .collect();
     while kept.last().is_some_and(|line| line.trim().is_empty()) {
         kept.pop();
