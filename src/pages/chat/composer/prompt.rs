@@ -7,7 +7,7 @@ use aedt_ui::{skill, tokens};
 use nsh_base::{
     rich_editor::{
         extensions::{
-            starter,
+            kit, starter,
             suggestion::{SuggestionOptions, SuggestionTrigger, mention_node, suggestion},
         },
         model::{Fragment, Node, Schema},
@@ -87,6 +87,17 @@ pub(super) fn type_words(editor: &EditorSession, words: &str) {
     let mut tr = state.tr();
     tr.insert_text(words, None, None);
     let _ = editor.dispatch(tr);
+}
+
+/// A line break at the caret, the one Shift-Return makes: what Control+Return
+/// does in the card, where Return sends.
+pub(super) fn line_break(editor: &EditorSession) {
+    let state = editor.state();
+    let schema = state.schema();
+    let Some((_, command)) = kit::hard_break_keys(schema, true).into_iter().next() else {
+        return;
+    };
+    editor.run(&command);
 }
 
 /// The document's text at the composer's size: `text_sm`'s 14 points, which the

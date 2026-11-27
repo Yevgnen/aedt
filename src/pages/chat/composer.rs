@@ -268,10 +268,12 @@ fn composer_card(
     });
     let skills = skills::load(store::session_path(session_id).as_deref().map(Path::new));
     // Whether the editor holds the keyboard focus: Return sends the message then,
-    // and nowhere else in the window.
+    // and nowhere else in the window. Control+Return breaks the line as
+    // Shift+Return does, and so does neither sending.
     let focused = signal(true);
     effect({
         let submit = submit.clone();
+        let editor = editor.clone();
         move || {
             if !focused.get() || slash_open.get() {
                 return;
@@ -283,9 +285,21 @@ fn composer_card(
                     when: When::Always,
                     repeat: false,
                     for_focus: true,
+                    over_focused: true,
                     ..Default::default()
                 },
                 move |_| submit(),
+            );
+            let editor = editor.clone();
+            on_key_with(
+                "ctrl+enter",
+                KeyOptions {
+                    when: When::Always,
+                    repeat: false,
+                    over_focused: true,
+                    ..Default::default()
+                },
+                move |_| prompt::line_break(&editor),
             );
         }
     });
