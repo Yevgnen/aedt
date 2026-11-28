@@ -2,7 +2,7 @@
 //! is open, and the cards of the files it changed.
 
 use aedt_store::{self as store, ToolRun};
-use aedt_ui::{MESSAGE_LINE, button, code, diff, icon, markdown, motion, sizes, tokens};
+use aedt_ui::{MESSAGE_LINE, button, code, diff, icon, motion, sizes, stream, tokens};
 use nsh_core::prelude::*;
 
 use super::Folds;
@@ -162,7 +162,7 @@ fn data(tool: Memo<ToolRun>) -> impl IntoElement {
 }
 
 /// `title` over `value` as code, indented past the call's mark to its name: the
-/// JSON laid out and highlighted where it is JSON.
+/// JSON laid out where it is JSON.
 fn block(
     title: &'static str,
     value: impl Fn() -> SharedString + Copy + 'static,
@@ -177,7 +177,7 @@ fn block(
                 .w_full()
                 .max_h(px(BLOCK_LINES * sizes::CODE_FONT * MESSAGE_LINE))
                 .scrollbar(false)
-                .child(markdown::data(value)),
+                .child(stream::code(value)),
         )
 }
 

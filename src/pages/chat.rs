@@ -5,7 +5,9 @@ use std::path::Path;
 
 use aedt_settings::{self as settings, Thinking};
 use aedt_store::{self as store, Author, Message, Part, ToolRun};
-use aedt_ui::{MESSAGE_LINE, attachment, button, icon, markdown, motion, sizes, skill, tokens};
+use aedt_ui::{
+    MESSAGE_LINE, attachment, button, icon, markdown, motion, sizes, skill, stream, tokens,
+};
 use nsh_base::theme;
 use nsh_core::{LineHeight, element::desktop::title_bar, prelude::*};
 
@@ -898,20 +900,10 @@ fn part_of(
 /// A stretch of the reply's answer, read as Markdown, the last one while it
 /// still arrives as one being written.
 fn text_part(message: Memo<Option<Message>>, at: usize) -> impl IntoElement {
-    markdown::body(
-        move || {
-            message.with(|message| {
-                message
-                    .as_ref()
-                    .and_then(|message| match message.parts.get(at) {
-                        Some(Part::Text(text)) => Some(text.clone()),
-                        _ => None,
-                    })
-                    .unwrap_or_default()
-            })
-        },
-        // While the stretch is still arriving, the text view shows its open
-        // syntax as closed and again only the blocks that changed.
+    // While the stretch is still arriving, its words land one at a time; once
+    // it is whole, the text view draws it with every part a Markdown document
+    // has, as a reply read later should.
+    when(
         move || {
             message.with(|message| {
                 message
@@ -919,7 +911,22 @@ fn text_part(message: Memo<Option<Message>>, at: usize) -> impl IntoElement {
                     .is_some_and(|message| message.streaming && message.parts.len() == at + 1)
             })
         },
+        move || stream::markdown(move || body_of(message, at), || true),
     )
+    .otherwise(move || markdown::body(move || body_of(message, at), || false))
+}
+
+/// What the reply's stretch `at` says, as it stands.
+fn body_of(message: Memo<Option<Message>>, at: usize) -> SharedString {
+    message.with(|message| {
+        message
+            .as_ref()
+            .and_then(|message| match message.parts.get(at) {
+                Some(Part::Text(text)) => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    })
 }
 
 /// What the thought at `at` says, trimmed, while that part is a thought.
@@ -1093,14 +1100,30 @@ fn thought_bottom(message: Memo<Option<Message>>, at: usize) -> f32 {
 }
 
 /// The thought's own text, quieter than the answer it led to: the ink a call's
-/// arguments take.
+/// arguments take. Its words arrive the way the answer's do while it is still
+/// being written, and it reads as plain text once it is whole.
 fn thinking_text(message: Memo<Option<Message>>, at: usize) -> impl IntoElement {
-    text(move || thought_text(message, at).unwrap_or_default())
-        .w_full()
-        .pl(px(THINKING_TEXT_INSET))
-        .text_size(px(sizes::TEXT_COMPACT))
-        .line_height(LineHeight::Multiple(MESSAGE_LINE))
-        .text_color(tokens::caption)
+    when(
+        move || writing(message, at),
+        move || {
+            stream::plain(move || thought_body(message, at), || true)
+                .w_full()
+                .pl(px(THINKING_TEXT_INSET))
+        },
+    )
+    .otherwise(move || {
+        text(move || thought_body(message, at))
+            .w_full()
+            .pl(px(THINKING_TEXT_INSET))
+            .text_size(px(sizes::TEXT_COMPACT))
+            .line_height(LineHeight::Multiple(MESSAGE_LINE))
+            .text_color(tokens::caption)
+    })
+}
+
+/// What the thought at `at` says, as it stands.
+fn thought_body(message: Memo<Option<Message>>, at: usize) -> SharedString {
+    SharedString::from(thought_text(message, at).unwrap_or_default())
 }
 
 /// The thought's last lines, up to [`PREVIEW_LINES`] of them: the box grows
@@ -1117,12 +1140,22 @@ fn thinking_preview(message: Memo<Option<Message>>, at: usize) -> impl IntoEleme
             .justify_end()
             .overflow_hidden()
             .child(
-                text(move || thought_text(message, at).unwrap_or_default())
-                    .w_full()
-                    .flex_none()
-                    .text_size(px(sizes::TEXT_COMPACT))
-                    .line_height(LineHeight::Multiple(MESSAGE_LINE))
-                    .text_color(tokens::caption),
+                when(
+                    move || writing(message, at),
+                    move || {
+                        stream::plain(move || thought_body(message, at), || true)
+                            .w_full()
+                            .flex_none()
+                    },
+                )
+                .otherwise(move || {
+                    text(move || thought_body(message, at))
+                        .w_full()
+                        .flex_none()
+                        .text_size(px(sizes::TEXT_COMPACT))
+                        .line_height(LineHeight::Multiple(MESSAGE_LINE))
+                        .text_color(tokens::caption)
+                }),
             ),
     )
 }

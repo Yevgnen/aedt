@@ -21,6 +21,7 @@ pub mod separator;
 pub mod sizes;
 pub mod skill;
 pub mod state;
+pub mod stream;
 pub mod surface;
 pub mod switch;
 pub mod tokens;
