@@ -48,6 +48,13 @@ pub(super) fn tool_run(tool: Memo<ToolRun>, folds: Folds) -> impl IntoElement {
                 .px_1()
                 .py(px(ROW_INSET))
                 .text_color(tokens::meta)
+                // The row takes the pointer's wash, as a thought's row does;
+                // the chevron at its end only shows which way the call is.
+                .cursor_pointer()
+                .hover(|s| s.bg(move || theme().muted))
+                .transition_colors()
+                .duration(motion::row_duration())
+                .ease_out()
                 .on_press(toggle)
                 .child(
                     // The wrench and the name read in one ink, a shade under the

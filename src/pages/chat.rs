@@ -6,9 +6,7 @@ use std::path::Path;
 
 use aedt_settings::{self as settings, Thinking};
 use aedt_store::{self as store, Author, Message, Part, ToolRun};
-use aedt_ui::{
-    MESSAGE_LINE, attachment, button, icon, motion, sizes, skill, state, stream, tokens,
-};
+use aedt_ui::{MESSAGE_LINE, attachment, button, icon, motion, sizes, skill, stream, tokens};
 use nsh_base::theme;
 use nsh_core::{LineHeight, element::desktop::title_bar, prelude::*};
 
@@ -1108,8 +1106,8 @@ fn thought(message: Memo<Option<Message>>, at: usize, folds: Folds) -> impl Into
 }
 
 /// The quiet row over a thought: its bulb and its name — the row the reader
-/// presses to open the thought or fold it back — and the chevron that tells
-/// the fold apart from the keyboard's focus.
+/// presses to open the thought or fold it back — and the chevron that shows
+/// which of the two a press does while the pointer is over the row.
 fn thinking_bar(
     key: impl Fn() -> Option<(u32, usize)> + Copy + 'static,
     folds: Folds,
@@ -1122,62 +1120,60 @@ fn thinking_bar(
         };
         folds.toggle_thought(key);
     };
-    // The bulb and the name: one ink, the one a call's mark and name take.
-    let label = move || {
+    // Everything the row holds: the bulb and its name in one ink, the one a
+    // call's mark and name take, and the chevron at its end.
+    let row = move || {
         view()
-            .flex_1()
+            .w_full()
             .flex_row()
             .items_center()
+            .justify_between()
             .gap_2()
             .px_1()
             .py(px(2.0))
             .rounded(move || theme().radius)
-            .text_color(|| tokens::meta().opacity(0.8))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .text_color(|| tokens::meta().opacity(0.8))
+                    .child(icon::bulb(14.0))
+                    .child(text("Thinking").text_xs()),
+            )
+            .child(when(foldable, move || {
+                view()
+                    .opacity(0.0)
+                    .group_hover(|s| s.opacity(1.0))
+                    .group_focus_within(|s| s.opacity(1.0))
+                    .transition_opacity()
+                    .duration(motion::row_duration())
+                    .ease_out()
+                    .child(
+                        when(whole, || icon::chevron_up(14.0))
+                            .otherwise(|| icon::chevron_down(14.0)),
+                    )
+            }))
     };
 
-    view()
-        .w_full()
-        .group()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .text_color(tokens::meta)
-        .child(
-            // While there is something to open, the row itself is the control,
-            // so the thought opens under the pointer rather than at a chevron
-            // that only shows once the pointer is already there.
-            when(foldable, move || {
-                label()
-                    .role(AccessibilityRole::Button)
-                    .accessibility_state(move || AccessibilityState {
-                        expanded: Some(whole()),
-                        ..AccessibilityState::default()
-                    })
-                    .cursor_pointer()
-                    .focus_visible(state::focus_ring)
-                    .on_press(toggle)
-                    .child(icon::bulb(14.0))
-                    .child(text("Thinking").text_xs())
-            })
-            .otherwise(move || {
-                label()
-                    .child(icon::bulb(14.0))
-                    .child(text("Thinking").text_xs())
-            }),
-        )
-        .child(when(foldable, move || {
-            button::ghost_icon(
-                when(whole, || icon::chevron_up(14.0)).otherwise(|| icon::chevron_down(14.0)),
-                "Expand or collapse the thinking",
-            )
-            // The chevron shows while the pointer is over the thought's row,
-            // and for the keyboard's focus, as a call's does.
-            .opacity(0.0)
-            .group_hover(|s| s.opacity(1.0))
-            .group_focus_within(|s| s.opacity(1.0))
-            .on_press(toggle)
-        }))
+    view().w_full().group().text_color(tokens::meta).child(
+        // While there is something to open, the whole row is the control:
+        // the pointer's wash covers the row, and the chevron only says
+        // what a press will do.
+        when(foldable, move || {
+            button::bare()
+                .w_full()
+                .cursor_pointer()
+                .accessibility_label("Expand or collapse the thinking")
+                .hover(|s| s.bg(move || theme().muted))
+                .transition_colors()
+                .duration(motion::row_duration())
+                .ease_out()
+                .on_press(toggle)
+                .child(row())
+        })
+        .otherwise(row),
+    )
 }
 
 /// What a thought shows: its last lines in the preview mode, all of it
