@@ -955,7 +955,7 @@ fn image_element(picture: &Picture) -> ImageElement {
 /// A heading level's size, line height and letter spacing.
 fn heading_metrics(level: u8) -> (f32, f32, f32) {
     match level {
-        1 => (27.0, 1.25, -0.02),
+        1 => (27.0, 1.3, -0.02),
         2 => (20.0, 1.35, -0.012),
         3 => (17.0, 1.35, -0.012),
         _ => (15.0, 1.35, -0.012),

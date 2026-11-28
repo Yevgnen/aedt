@@ -28,4 +28,4 @@ pub mod tokens;
 
 /// A message's line height, a multiple of its font size: the prose and the
 /// code blocks it holds read at the same density.
-pub const MESSAGE_LINE: f32 = 1.25;
+pub const MESSAGE_LINE: f32 = 1.3;
