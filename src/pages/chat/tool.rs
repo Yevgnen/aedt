@@ -2,7 +2,7 @@
 //! is open, and the cards of the files it changed.
 
 use aedt_store::{self as store, ToolRun};
-use aedt_ui::{MESSAGE_LINE, button, code, diff, icon, motion, sizes, stream, tokens};
+use aedt_ui::{button, code, diff, icon, motion, sizes, stream, tokens};
 use nsh_core::prelude::*;
 
 use super::Folds;
@@ -175,7 +175,7 @@ fn block(
         .child(
             scroll()
                 .w_full()
-                .max_h(px(BLOCK_LINES * sizes::CODE_FONT * MESSAGE_LINE))
+                .max_h(px(BLOCK_LINES * stream::CODE_SIZE * stream::CODE_LINE))
                 .scrollbar(false)
                 .child(stream::code(value)),
         )

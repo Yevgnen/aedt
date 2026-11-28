@@ -9,8 +9,10 @@ use nsh_base::text_view::{
 use nsh_core::prelude::*;
 
 use super::BLOCK_GAP;
+use crate::highlight;
 
-/// How one token is drawn: its inline marks and its link, if it has one.
+/// How one token is drawn: its inline marks, its link if it has one, and the
+/// syntax ink a code block's language gives it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Style {
     pub bold: bool,
@@ -21,6 +23,7 @@ pub struct Style {
     pub code_block: bool,
     pub highlight: bool,
     pub link: Option<SharedString>,
+    pub ink: Option<highlight::Token>,
 }
 
 /// What a token is: words, an image, an inline badge or a line break.
@@ -183,14 +186,15 @@ pub fn plain(text: &str) -> Doc {
     builder.doc(tokens)
 }
 
-/// `code` read into one code block of whole words.
-pub fn code(code: &str) -> Doc {
+/// `code` read into one code block of whole words, in `language` when the
+/// highlighter knows it.
+pub fn code(code: &str, language: Option<&str>) -> Doc {
     let mut builder = Builder::default();
     let style = Style {
         code_block: true,
         ..Style::default()
     };
-    let tokens = builder.text_tokens(code, style);
+    let tokens = builder.code_tokens(code, language, style);
     let count = builder.next;
     if tokens.is_empty() {
         return Doc {
@@ -383,7 +387,7 @@ impl Builder {
                     code_block: true,
                     ..Style::default()
                 };
-                let tokens = self.text_tokens(&code.code, style);
+                let tokens = self.code_tokens(&code.code, code.language.as_deref(), style);
                 if tokens.is_empty() {
                     return None;
                 }
@@ -543,6 +547,57 @@ impl Builder {
         self.pending.clear();
         let mut out = Vec::new();
         self.push_text(&mut out, text, style.clone());
+        self.flush_pending(&mut out, style);
+        out
+    }
+
+    /// `code` read in `language` when the highlighter knows it: each line's
+    /// tokens take the ink of the range they fall in, and its newline follows
+    /// them. A language, or a line, the highlighter leaves plain reads as
+    /// [`Self::text_tokens`] gives it.
+    fn code_tokens(&mut self, code: &str, language: Option<&str>, style: Style) -> Vec<Token> {
+        let Some(language) = language else {
+            return self.text_tokens(code, style);
+        };
+        let lines: Vec<&str> = code.lines().collect();
+        let inks = highlight::spans_in(language, &lines);
+        if inks.iter().all(Vec::is_empty) {
+            return self.text_tokens(code, style);
+        }
+
+        self.pending.clear();
+        let mut out = Vec::new();
+        for (at, (line, inks)) in lines.iter().zip(inks).enumerate() {
+            let mut cursor = 0;
+            for (start, end, ink) in inks {
+                if start > cursor
+                    && let Some(text) = line.get(cursor..start)
+                {
+                    self.push_text(&mut out, text, style.clone());
+                }
+                if end > start
+                    && let Some(text) = line.get(start..end)
+                {
+                    self.push_text(
+                        &mut out,
+                        text,
+                        Style {
+                            ink: Some(ink),
+                            ..style.clone()
+                        },
+                    );
+                }
+                cursor = cursor.max(end);
+            }
+            if cursor < line.len()
+                && let Some(text) = line.get(cursor..)
+            {
+                self.push_text(&mut out, text, style.clone());
+            }
+            if at + 1 < lines.len() {
+                self.pending.push('\n');
+            }
+        }
         self.flush_pending(&mut out, style);
         out
     }

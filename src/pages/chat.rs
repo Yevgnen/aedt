@@ -5,9 +5,7 @@ use std::path::Path;
 
 use aedt_settings::{self as settings, Thinking};
 use aedt_store::{self as store, Author, Message, Part, ToolRun};
-use aedt_ui::{
-    MESSAGE_LINE, attachment, button, icon, markdown, motion, sizes, skill, stream, tokens,
-};
+use aedt_ui::{MESSAGE_LINE, attachment, button, icon, motion, sizes, skill, stream, tokens};
 use nsh_base::theme;
 use nsh_core::{LineHeight, element::desktop::title_bar, prelude::*};
 
@@ -897,23 +895,24 @@ fn part_of(
     }
 }
 
-/// A stretch of the reply's answer, read as Markdown, the last one while it
-/// still arrives as one being written.
+/// A stretch of the reply's answer, read as Markdown. One renderer draws it
+/// from its first word to its last, so the lines that settle are the lines the
+/// reader watched arrive.
 fn text_part(message: Memo<Option<Message>>, at: usize) -> impl IntoElement {
-    // While the stretch is still arriving, its words land one at a time; once
-    // it is whole, the text view draws it with every part a Markdown document
-    // has, as a reply read later should.
-    when(
-        move || {
-            message.with(|message| {
-                message
-                    .as_ref()
-                    .is_some_and(|message| message.streaming && message.parts.len() == at + 1)
-            })
-        },
-        move || stream::markdown(move || body_of(message, at), || true),
+    stream::markdown(
+        move || body_of(message, at),
+        move || text_streaming(message, at),
     )
-    .otherwise(move || markdown::body(move || body_of(message, at), || false))
+}
+
+/// Whether the reply's stretch `at` is still arriving: it is the last part of a
+/// message still being written.
+fn text_streaming(message: Memo<Option<Message>>, at: usize) -> bool {
+    message.with(|message| {
+        message
+            .as_ref()
+            .is_some_and(|message| message.streaming && message.parts.len() == at + 1)
+    })
 }
 
 /// What the reply's stretch `at` says, as it stands.
@@ -1100,25 +1099,15 @@ fn thought_bottom(message: Memo<Option<Message>>, at: usize) -> f32 {
 }
 
 /// The thought's own text, quieter than the answer it led to: the ink a call's
-/// arguments take. Its words arrive the way the answer's do while it is still
-/// being written, and it reads as plain text once it is whole.
+/// arguments take. The same renderer draws it while it arrives and after, so
+/// its lines do not change when the thought is done.
 fn thinking_text(message: Memo<Option<Message>>, at: usize) -> impl IntoElement {
-    when(
+    stream::plain(
+        move || thought_body(message, at),
         move || writing(message, at),
-        move || {
-            stream::plain(move || thought_body(message, at), || true)
-                .w_full()
-                .pl(px(THINKING_TEXT_INSET))
-        },
     )
-    .otherwise(move || {
-        text(move || thought_body(message, at))
-            .w_full()
-            .pl(px(THINKING_TEXT_INSET))
-            .text_size(px(sizes::TEXT_COMPACT))
-            .line_height(LineHeight::Multiple(MESSAGE_LINE))
-            .text_color(tokens::caption)
-    })
+    .w_full()
+    .pl(px(THINKING_TEXT_INSET))
 }
 
 /// What the thought at `at` says, as it stands.
@@ -1140,22 +1129,12 @@ fn thinking_preview(message: Memo<Option<Message>>, at: usize) -> impl IntoEleme
             .justify_end()
             .overflow_hidden()
             .child(
-                when(
+                stream::plain(
+                    move || thought_body(message, at),
                     move || writing(message, at),
-                    move || {
-                        stream::plain(move || thought_body(message, at), || true)
-                            .w_full()
-                            .flex_none()
-                    },
                 )
-                .otherwise(move || {
-                    text(move || thought_body(message, at))
-                        .w_full()
-                        .flex_none()
-                        .text_size(px(sizes::TEXT_COMPACT))
-                        .line_height(LineHeight::Multiple(MESSAGE_LINE))
-                        .text_color(tokens::caption)
-                }),
+                .w_full()
+                .flex_none(),
             ),
     )
 }

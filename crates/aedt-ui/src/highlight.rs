@@ -7,7 +7,7 @@ use nsh_core::prelude::*;
 use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 
 /// A kind of token, by what it means rather than by the grammar that made it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Token {
     Comment,
     Keyword,
@@ -45,6 +45,24 @@ pub fn spans(path: &str, lines: &[&str]) -> Vec<Vec<(usize, usize, Token)>> {
     let Some(syntax) = syntax_of(path) else {
         return vec![Vec::new(); lines.len()];
     };
+
+    spans_with(syntax, lines)
+}
+
+/// The tokens of `lines` in `language`, the info string a Markdown fence
+/// carries (`python`, `ts`, `json`): for each line, the byte ranges that take a
+/// token's ink. A language the set does not know has none, and reads plain.
+pub fn spans_in(language: &str, lines: &[&str]) -> Vec<Vec<(usize, usize, Token)>> {
+    let Some(syntax) = syntax_of_language(language) else {
+        return vec![Vec::new(); lines.len()];
+    };
+
+    spans_with(syntax, lines)
+}
+
+/// The tokens of `lines` in `syntax`, each line parsed after the lines before
+/// it.
+fn spans_with(syntax: &SyntaxReference, lines: &[&str]) -> Vec<Vec<(usize, usize, Token)>> {
     let mut state = ParseState::new(syntax);
     let mut stack = ScopeStack::new();
 
@@ -54,6 +72,48 @@ pub fn spans(path: &str, lines: &[&str]) -> Vec<Vec<(usize, usize, Token)>> {
         .collect()
 }
 
+/// The syntax a Markdown fence's `language` names, by its token, extension or
+/// name; a short fence name (`py`, `ts`, `js`) resolves to the full one.
+fn syntax_of_language(language: &str) -> Option<&'static SyntaxReference> {
+    let syntaxes = syntaxes();
+
+    syntaxes
+        .find_syntax_by_token(language)
+        .or_else(|| syntaxes.find_syntax_by_extension(language))
+        .or_else(|| syntaxes.find_syntax_by_name(language))
+        .or_else(|| {
+            let name = match language.to_ascii_lowercase().as_str() {
+                "python" | "py" => "Python",
+                "javascript" | "js" => "JavaScript",
+                "jsx" => "JavaScript (Babel)",
+                "typescript" | "ts" => "TypeScript",
+                "tsx" => "TypescriptReact",
+                "bash" | "sh" | "shell" | "zsh" => "Bash",
+                "rust" | "rs" => "Rust",
+                "yaml" | "yml" => "YAML",
+                "markdown" | "md" => "Markdown",
+                "csharp" | "cs" => "C#",
+                "c++" | "cpp" => "C++",
+                "json" => "JSON",
+                "html" => "HTML",
+                "css" => "CSS",
+                "go" => "Go",
+                "java" => "Java",
+                "kotlin" => "Kotlin",
+                "lua" => "Lua",
+                "php" => "PHP",
+                "ruby" | "rb" => "Ruby",
+                "sql" => "SQL",
+                "swift" => "Swift",
+                "toml" => "TOML",
+                "xml" => "XML",
+                _ => return None,
+            };
+
+            syntaxes.find_syntax_by_name(name)
+        })
+}
+
 /// The tokens of one line, parsed after the lines before it.
 fn line_spans(
     state: &mut ParseState,
@@ -61,26 +121,33 @@ fn line_spans(
     line: &str,
 ) -> Vec<(usize, usize, Token)> {
     let mut spans = Vec::new();
-    let Ok(ops) = state.parse_line(line, syntaxes()) else {
+    // The syntax set matches its end-of-line rules at a newline: without one,
+    // a line comment stays open into the line after it.
+    let mut padded = String::with_capacity(line.len() + 1);
+    padded.push_str(line);
+    padded.push('\n');
+    let Ok(ops) = state.parse_line(&padded, syntaxes()) else {
         return spans;
     };
+    let limit = line.len();
 
     let mut at = 0;
     for (offset, op) in ops {
-        if offset > at
+        let end = offset.min(limit);
+        if end > at
             && let Some(token) = token_of(stack)
         {
-            spans.push((at, offset, token));
+            spans.push((at, end, token));
         }
         if stack.apply(&op).is_err() {
             break;
         }
-        at = offset;
+        at = end;
     }
-    if at < line.len()
+    if at < limit
         && let Some(token) = token_of(stack)
     {
-        spans.push((at, line.len(), token));
+        spans.push((at, limit, token));
     }
 
     spans
