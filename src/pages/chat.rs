@@ -5,7 +5,9 @@ use std::path::Path;
 
 use aedt_settings::{self as settings, Thinking};
 use aedt_store::{self as store, Author, Message, Part, ToolRun};
-use aedt_ui::{MESSAGE_LINE, attachment, button, icon, motion, sizes, skill, stream, tokens};
+use aedt_ui::{
+    MESSAGE_LINE, attachment, button, icon, motion, sizes, skill, state, stream, tokens,
+};
 use nsh_base::theme;
 use nsh_core::{LineHeight, element::desktop::title_bar, prelude::*};
 
@@ -155,6 +157,9 @@ pub(super) struct Folds {
     thoughts: Signal<Vec<(u32, usize)>>,
     /// What each call shows, by the call's id: absent until the reader decides.
     calls: Signal<HashMap<SharedString, bool>>,
+    /// How tall each thought's preview laid out, by the thought's key: a box
+    /// that reached the height it stops at holds more than it keeps in view.
+    heights: Signal<HashMap<(u32, usize), f32>>,
 }
 
 impl Folds {
@@ -169,12 +174,31 @@ impl Folds {
                     .map(|call| (call, true))
                     .collect(),
             ),
+            heights: signal(HashMap::new()),
         }
     }
 
     /// Whether the thought at `key` shows.
     fn thought_open(self, key: (u32, usize)) -> bool {
         self.thoughts.with(|thoughts| thoughts.contains(&key))
+    }
+
+    /// How tall the preview of the thought at `key` laid out, once it did.
+    fn thought_height(self, key: (u32, usize)) -> Option<f32> {
+        self.heights.with(|heights| heights.get(&key).copied())
+    }
+
+    /// Records the height the preview of the thought at `key` took, when it
+    /// changed: every layout pass reports the same height.
+    fn set_thought_height(self, key: (u32, usize), height: f32) {
+        let held = self.thought_height(key);
+        if held.is_some_and(|held| (held - height).abs() <= 0.5) {
+            return;
+        }
+
+        self.heights.update(|heights| {
+            heights.insert(key, height);
+        });
     }
 
     /// Opens or folds away the thought at `key`.
@@ -960,17 +984,40 @@ fn writing(message: Memo<Option<Message>>, at: usize) -> bool {
 /// or its last lines. A part nothing reasoned in shows nothing.
 fn thought(message: Memo<Option<Message>>, at: usize, folds: Folds) -> impl IntoElement {
     let key = move || message.with(|message| message.as_ref().map(|message| (message.id, at)));
+    let opened = move || key().is_some_and(|key| folds.thought_open(key));
     let shown = move || {
-        let opened = key().is_some_and(|key| folds.thought_open(key));
-
         match settings::thinking() {
             // Folded away, even while it arrives.
-            Thinking::Collapsed => opened,
+            Thinking::Collapsed => opened(),
             // Always open: the reader's fold is not what decides here.
             Thinking::Expanded | Thinking::Preview => true,
             // Open while it arrives, and after while the reader leaves it open.
-            Thinking::Auto => opened || writing(message, at),
+            Thinking::Auto => opened() || writing(message, at),
         }
+    };
+    // Whether the preview cuts the thought: its box stops growing at the lines
+    // it keeps in view, so a box that reached that height hides more above it.
+    let clipped = move || {
+        key().is_some_and(|key| {
+            folds
+                .thought_height(key)
+                .is_some_and(|height| height + 0.5 >= PREVIEW_LINES * THINKING_LINE)
+        })
+    };
+    // Whether the thought's row opens it: a mode that always shows the whole
+    // thought leaves nothing to open, and the preview has nothing to open while
+    // it keeps all of the thought in view.
+    let foldable = move || match settings::thinking() {
+        Thinking::Expanded => false,
+        Thinking::Preview => opened() || clipped(),
+        Thinking::Collapsed | Thinking::Auto => true,
+    };
+    // Whether the whole thought shows, as the row's chevron tells it: in the
+    // preview the reader's fold decides, elsewhere the thought shows all of
+    // itself or not at all.
+    let whole = move || match settings::thinking() {
+        Thinking::Preview => opened() || !clipped(),
+        _ => shown(),
     };
 
     when(
@@ -979,7 +1026,7 @@ fn thought(message: Memo<Option<Message>>, at: usize, folds: Folds) -> impl Into
             view()
                 .w_full()
                 .gap_1()
-                .child(thinking_bar(key, folds, shown))
+                .child(thinking_bar(key, folds, foldable, whole))
                 .child(when(shown, move || {
                     // The line that walks beside a thought, as long as the thought
                     // shows and no longer: it hangs from the bulb that opened it.
@@ -998,24 +1045,38 @@ fn thought(message: Memo<Option<Message>>, at: usize, folds: Folds) -> impl Into
                                 .w(px(1.0))
                                 .bg(move || theme().border),
                         )
-                        .child(thinking_body(message, at))
+                        .child(thinking_body(message, at, folds, key))
                 }))
         },
     )
 }
 
-/// The quiet row over a thought: its bulb and its name, and the chevron that
-/// folds it away while the mode leaves that to the reader.
+/// The quiet row over a thought: its bulb and its name — the row the reader
+/// presses to open the thought or fold it back — and the chevron that tells
+/// the fold apart from the keyboard's focus.
 fn thinking_bar(
     key: impl Fn() -> Option<(u32, usize)> + Copy + 'static,
     folds: Folds,
-    shown: impl Fn() -> bool + Copy + 'static,
+    foldable: impl Fn() -> bool + Copy + 'static,
+    whole: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     let toggle = move || {
         let Some(key) = key() else {
             return;
         };
         folds.toggle_thought(key);
+    };
+    // The bulb and the name: one ink, the one a call's mark and name take.
+    let label = move || {
+        view()
+            .flex_1()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_1()
+            .py(px(2.0))
+            .rounded(move || theme().radius)
+            .text_color(|| tokens::meta().opacity(0.8))
     };
 
     view()
@@ -1027,42 +1088,56 @@ fn thinking_bar(
         .gap_2()
         .text_color(tokens::meta)
         .child(
-            // The bulb and the name read in one ink, the one a call's mark and
-            // name take; the chevron after them keeps the row's quietest.
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px_1()
-                .py(px(2.0))
-                .text_color(|| tokens::meta().opacity(0.8))
-                .child(icon::bulb(14.0))
-                .child(text("Thinking").text_xs()),
+            // While there is something to open, the row itself is the control,
+            // so the thought opens under the pointer rather than at a chevron
+            // that only shows once the pointer is already there.
+            when(foldable, move || {
+                label()
+                    .role(AccessibilityRole::Button)
+                    .accessibility_state(move || AccessibilityState {
+                        expanded: Some(whole()),
+                        ..AccessibilityState::default()
+                    })
+                    .cursor_pointer()
+                    .focus_visible(state::focus_ring)
+                    .on_press(toggle)
+                    .child(icon::bulb(14.0))
+                    .child(text("Thinking").text_xs())
+            })
+            .otherwise(move || {
+                label()
+                    .child(icon::bulb(14.0))
+                    .child(text("Thinking").text_xs())
+            }),
         )
-        .child(when(
-            // A mode that always shows the thought leaves nothing to fold.
-            move || !matches!(settings::thinking(), Thinking::Expanded | Thinking::Preview),
-            move || {
-                button::ghost_icon(
-                    when(shown, || icon::chevron_up(14.0)).otherwise(|| icon::chevron_down(14.0)),
-                    "Expand or collapse the thinking",
-                )
-                // The chevron shows while the pointer is over the thought's row,
-                // and for the keyboard's focus, as a call's does.
-                .opacity(0.0)
-                .group_hover(|s| s.opacity(1.0))
-                .group_focus_within(|s| s.opacity(1.0))
-                .on_press(toggle)
-            },
-        ))
+        .child(when(foldable, move || {
+            button::ghost_icon(
+                when(whole, || icon::chevron_up(14.0)).otherwise(|| icon::chevron_down(14.0)),
+                "Expand or collapse the thinking",
+            )
+            // The chevron shows while the pointer is over the thought's row,
+            // and for the keyboard's focus, as a call's does.
+            .opacity(0.0)
+            .group_hover(|s| s.opacity(1.0))
+            .group_focus_within(|s| s.opacity(1.0))
+            .on_press(toggle)
+        }))
 }
 
 /// What a thought shows: its last lines in the preview mode, all of it
-/// otherwise.
-fn thinking_body(message: Memo<Option<Message>>, at: usize) -> impl IntoElement {
+/// otherwise, and all of it in the preview while the reader opened it.
+fn thinking_body(
+    message: Memo<Option<Message>>,
+    at: usize,
+    folds: Folds,
+    key: impl Fn() -> Option<(u32, usize)> + Copy + 'static,
+) -> impl IntoElement {
     when(
-        move || settings::thinking() == Thinking::Preview,
-        move || thinking_preview(message, at).into_element(),
+        move || {
+            settings::thinking() == Thinking::Preview
+                && !key().is_some_and(|key| folds.thought_open(key))
+        },
+        move || thinking_preview(message, at, folds, key).into_element(),
     )
     .otherwise(move || thinking_text(message, at).into_element())
 }
@@ -1118,7 +1193,12 @@ fn thought_body(message: Memo<Option<Message>>, at: usize) -> SharedString {
 /// The thought's last lines, up to [`PREVIEW_LINES`] of them: the box grows
 /// with the text until it holds that many, and from then on the end of what
 /// arrived stays at its bottom while what came before is pushed up out of it.
-fn thinking_preview(message: Memo<Option<Message>>, at: usize) -> impl IntoElement {
+fn thinking_preview(
+    message: Memo<Option<Message>>,
+    at: usize,
+    folds: Folds,
+    key: impl Fn() -> Option<(u32, usize)> + Copy + 'static,
+) -> impl IntoElement {
     view().w_full().pl(px(THINKING_TEXT_INSET)).child(
         view()
             .w_full()
@@ -1128,6 +1208,13 @@ fn thinking_preview(message: Memo<Option<Message>>, at: usize) -> impl IntoEleme
             // at the box's bottom and its start is what the box clips.
             .justify_end()
             .overflow_hidden()
+            // A box that reached the height it stops at holds more than it
+            // shows, which is what lets the row above it open the thought.
+            .on_layout(move |bounds: &Bounds<Points>| {
+                if let Some(key) = key() {
+                    folds.set_thought_height(key, bounds.size.height.0);
+                }
+            })
             .child(
                 stream::plain(
                     move || thought_body(message, at),
