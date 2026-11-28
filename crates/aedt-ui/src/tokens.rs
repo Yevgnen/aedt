@@ -4,11 +4,10 @@
 use nsh_base::theme;
 use nsh_core::{Color, color::black, prelude::*};
 
-/// A reply's text font, for every part of a message that is not code: SF Mono
-/// first, so the prose keeps the code's rhythm. A family with no CJK glyphs
-/// falls back to the system's Chinese font. The app's own UI keeps the system
-/// sans font.
-pub const TEXT_FONT: &str = "SF Mono Pro, SF Mono, Menlo, monospace";
+/// The app's text font, for every part that is not code: SF Pro first, the
+/// system's proportional text face. A family with no CJK glyphs falls back to
+/// the system's Chinese font.
+pub const TEXT_FONT: &str = "SF Pro Text, SF Pro Display, Helvetica Neue, sans-serif";
 
 /// A user message's bubble.
 pub fn bubble() -> AdaptiveColor {

@@ -17,9 +17,9 @@ use nsh_core::{
 /// The app's theme, the same file `nsh.json` names for `nsh run`.
 const THEME: &str = include_str!("../theme.json");
 
-/// Applies the theme and the coding font. `cargo run` does not read
-/// `nsh.json`, so the app sets its own tokens at startup; a host theme naming
-/// the same tokens still wins.
+/// Applies the theme and the fonts. `cargo run` does not read `nsh.json`, so
+/// the app sets its own tokens at startup; a host theme naming the same tokens
+/// still wins.
 fn apply_theme() {
     let current = nsh_core::element::tokens().as_ref().clone();
     let mut tokens = match nsh_base::tokens_of(Some(THEME)) {
@@ -30,6 +30,7 @@ fn apply_theme() {
         }
     };
     tokens.set_font("font-mono", code::MONO_FONT);
+    tokens.set_font("font-sans", aedt_ui::tokens::TEXT_FONT);
     set_tokens(tokens);
 }
 
