@@ -3,6 +3,7 @@
 
 use aedt_store::{self as store, ToolRun};
 use aedt_ui::{button, code, diff, icon, motion, sizes, stream, tokens};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::Folds;
@@ -131,7 +132,7 @@ fn summary(tool: Memo<ToolRun>, shown: impl Fn() -> bool + Copy + 'static) -> Te
     .number_of_lines(1)
     .font_family(code::MONO_FONT)
     .text_size(px(sizes::CODE_FONT))
-    .text_color(tokens::caption)
+    .text_color(move || theme().foreground)
 }
 
 /// Where a call's blocks start: under the word beside its wrench, past the

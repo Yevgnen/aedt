@@ -185,7 +185,7 @@ impl Typo {
             line: MESSAGE_LINE,
             mono: false,
             nowrap: false,
-            color: tokens::caption(),
+            color: theme().foreground,
         }
     }
 
