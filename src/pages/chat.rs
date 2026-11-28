@@ -898,27 +898,35 @@ fn assistant_message(message: Memo<Option<Message>>, folds: Folds) -> impl IntoE
                 part_of(message, at, kind, folds)
             },
         ))
-        .child(
-            // The model and the duration show while the pointer is over the row
-            // they share; when the reply was sent always shows.
-            view()
-                .group()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(copy_message(message))
-                .child(message_meta(message))
-                .child(
-                    view()
-                        .opacity(0.0)
-                        .group_hover(|s| s.opacity(1.0))
-                        .group_focus_within(|s| s.opacity(1.0))
-                        .transition_opacity()
-                        .duration(motion::row_duration())
-                        .ease_out()
-                        .child(message_detail(message)),
-                ),
-        )
+        .child(when(
+            // A reply still arriving keeps no line under it: the time, the
+            // model, the duration and the copy at its end belong to a reply
+            // that ended.
+            move || {
+                message.with(|message| message.as_ref().is_some_and(|message| !message.streaming))
+            },
+            move || {
+                // The model and the duration show while the pointer is over the
+                // row they share; when the reply was sent always shows.
+                view()
+                    .group()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(copy_message(message))
+                    .child(message_meta(message))
+                    .child(
+                        view()
+                            .opacity(0.0)
+                            .group_hover(|s| s.opacity(1.0))
+                            .group_focus_within(|s| s.opacity(1.0))
+                            .transition_opacity()
+                            .duration(motion::row_duration())
+                            .ease_out()
+                            .child(message_detail(message)),
+                    )
+            },
+        ))
 }
 
 /// What a part of a reply is, which decides how its row is drawn.
