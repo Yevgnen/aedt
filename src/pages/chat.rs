@@ -1,5 +1,6 @@
 //! The conversation: its header, its message timeline and its composer.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -41,9 +42,9 @@ pub(crate) fn pane(
     let scrolled = signal(None::<f32>);
     // The reader's place: the last user message the list shows.
     let current = signal(store::last_user_index(session_id, 0, usize::MAX));
-    // Whether the timeline rests at its end: the mark that returns there shows
-    // while it does not.
-    let at_end = signal(true);
+    // Whether the timeline rests at its end, and follows it as the reply
+    // grows: the mark that returns there shows while it does not.
+    let following = signal(true);
     let enter = motion().entering(motion::fade());
 
     view()
@@ -84,7 +85,7 @@ pub(crate) fn pane(
                                     .w_full()
                                     .min_h(px(0.0))
                                     .flex_row()
-                                    .child(blank_side(scrolled, &timeline))
+                                    .child(blank_side(scrolled, following, &timeline))
                                     .child(
                                         view()
                                             .relative()
@@ -93,11 +94,11 @@ pub(crate) fn pane(
                                             .min_h(px(0.0))
                                             .child(timeline_view(
                                                 session_id, folds, &timeline, current, scrolled,
-                                                at_end,
+                                                following,
                                             ))
-                                            .child(back_to_end(at_end, &timeline)),
+                                            .child(back_to_end(following, &timeline)),
                                     )
-                                    .child(blank_side(scrolled, &timeline)),
+                                    .child(blank_side(scrolled, following, &timeline)),
                                 rail(session_id, timeline, current),
                             )
                             .flex_1()
@@ -316,28 +317,49 @@ fn timeline_view(
     handle: &ElementRef,
     current: Signal<Option<usize>>,
     scrolled: Signal<Option<f32>>,
-    at_end: Signal<bool>,
+    following: Signal<bool>,
 ) -> impl IntoElement {
+    // The handle, owned: each row holds it to ask for the end, and the list
+    // binds it to scroll.
+    let timeline = *handle;
+
     virtual_list(
         move || store::message_count(session_id),
-        move |at| message_row(session_id, folds, at),
+        move |at| message_row(session_id, folds, at, timeline, following),
     )
     .keys(move || store::message_ids(session_id))
-    .element_ref(handle)
-    .alignment(ListAlignment::Bottom)
+    .element_ref(&timeline)
+    // Open at the newest message, then let the list stand where it is as the
+    // rows grow: the row that grew asks for the end itself, with an animated
+    // scroll, so the reply eases into view a line at a time instead of
+    // snapping there.
+    .initial_scroll_at_end()
     .scrollbar(false)
     .content_padding_x(px(sizes::CARD_PADDING))
     .content_padding_y(px(24.0))
     .estimated_item_size(px(row_height(session_id)))
     .row_gap(px(16.0))
     // Where it stands, for the wheel that scrolls it from the pane's sides,
-    // and whether it rests at its end.
+    // and whether it follows its end as the content grows.
     .on_scroll(move |event: &ScrollEvent| {
-        scrolled.set(Some(event.offset.y.0));
-        let from_end = event.content_size.height.0 - event.size.height.0 - event.offset.y.0;
-        let end = from_end <= END_SLOP;
-        if at_end.get_untracked() != end {
-            at_end.set(end);
+        let before = scrolled.get_untracked();
+        let now = event.offset.y.0;
+        scrolled.set(Some(now));
+
+        let from_end = event.content_size.height.0 - event.size.height.0 - now;
+        // Resting at the end follows it while the content grows; scrolling up
+        // away from it stops that, and coming back within a line or two
+        // starts it again. The list's own animated scroll keeps it as it eases
+        // toward the end, since that one only ever moves down.
+        let follow = if from_end <= FOLLOW_SLOP {
+            true
+        } else if before.is_some_and(|before| now < before) {
+            false
+        } else {
+            following.get_untracked()
+        };
+        if following.get_untracked() != follow {
+            following.set(follow);
         }
     })
     // The reader's place follows what the list shows as it scrolls.
@@ -356,9 +378,11 @@ fn timeline_view(
 /// over the pane's blank sides: about one line of a message's prose.
 const WHEEL_LINE: f32 = sizes::TEXT_COMPACT * MESSAGE_LINE;
 
-/// How far the timeline may stand from its end and still count as there: a line
-/// or two short, so the mark hides as the last row settles into view.
-const END_SLOP: f32 = 24.0;
+/// How far the timeline may stand from its end and still follow it as the last
+/// message grows: a line or two of prose, so the mark hides as the last row
+/// settles into view, and a line that lands while the one before it is still
+/// easing there keeps the follow.
+const FOLLOW_SLOP: f32 = 2.0 * ROW_PROSE_LINE;
 
 /// The mark's clearance from the right and bottom edges of the messages'
 /// column, over the list's own padding.
@@ -366,7 +390,12 @@ const END_MARK_INSET: f32 = 12.0;
 
 /// A blank side of the messages' column: a wheel over it scrolls the timeline as
 /// one over the timeline itself does, from where the list last said it stands.
-fn blank_side(scrolled: Signal<Option<f32>>, timeline: &ElementRef) -> impl IntoElement {
+/// A wheel up there leaves the end the timeline was following.
+fn blank_side(
+    scrolled: Signal<Option<f32>>,
+    following: Signal<bool>,
+    timeline: &ElementRef,
+) -> impl IntoElement {
     let timeline = *timeline;
 
     view()
@@ -384,14 +413,19 @@ fn blank_side(scrolled: Signal<Option<f32>>, timeline: &ElementRef) -> impl Into
             // where the list still is.
             let next = (at + delta).max(0.0);
             scrolled.set(Some(next));
-
+            // Upward, away from the end the list may be easing toward: the
+            // list still reports the same offset it was sent to, so the
+            // direction of this wheel is what says the reader left.
+            if delta < 0.0 {
+                following.set(false);
+            }
             timeline.scroll_to_offset(px(next), false);
         })
 }
 
 /// The mark that returns the timeline to its end, floating over the messages'
 /// column while the reader stands away from the last message.
-fn back_to_end(at_end: Signal<bool>, timeline: &ElementRef) -> impl IntoElement {
+fn back_to_end(following: Signal<bool>, timeline: &ElementRef) -> impl IntoElement {
     let timeline = *timeline;
 
     view()
@@ -399,13 +433,13 @@ fn back_to_end(at_end: Signal<bool>, timeline: &ElementRef) -> impl IntoElement 
         .right(px(END_MARK_INSET))
         .bottom(px(END_MARK_INSET))
         .child(when(
-            move || !at_end.get(),
+            move || !following.get(),
             move || {
                 let enter = motion().entering(motion::fade());
 
                 button::floating_icon(icon::chevron_down(16.0), "Scroll to bottom")
                     .on_press(move || {
-                        at_end.set(true);
+                        following.set(true);
                         timeline.scroll_to_end(true);
                     })
                     .bind_motion(&enter)
@@ -501,15 +535,37 @@ pub(super) fn said_of(
 }
 
 /// A cell, made once and given other messages as it is reused.
-fn message_row(session_id: u32, folds: Folds, at: Position) -> impl IntoElement {
+fn message_row(
+    session_id: u32,
+    folds: Folds,
+    at: Position,
+    timeline: ElementRef,
+    following: Signal<bool>,
+) -> impl IntoElement {
     let message = computed(move || store::message_at(session_id, at.index()));
     let from_user =
         move || message.with(|message| message.as_ref().is_some_and(|m| m.author == Author::User));
+    // How tall this row last laid out. A row that grew while the timeline
+    // follows its end — the reply arriving, a thought or a call opened under
+    // it, a message just sent — asks for the end again, so the list eases
+    // there instead of the content moving under the reader.
+    let tall = Cell::new(0.0f32);
 
-    view().w_full().child(
-        when(from_user, move || user_message(message))
-            .otherwise(move || assistant_message(message, folds)),
-    )
+    view()
+        .w_full()
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let height = bounds.size.height.0;
+            let grew = height > tall.get() + 0.5;
+            tall.set(height);
+
+            if grew && following.get_untracked() {
+                timeline.scroll_to_end(true);
+            }
+        })
+        .child(
+            when(from_user, move || user_message(message))
+                .otherwise(move || assistant_message(message, folds)),
+        )
 }
 
 fn user_message(message: Memo<Option<Message>>) -> impl IntoElement {
