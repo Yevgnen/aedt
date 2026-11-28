@@ -12,9 +12,11 @@ use crate::models::failure;
 const TITLE_MAX: usize = 80;
 
 /// What the model is told to write.
-const INSTRUCTIONS: &str = "You name conversations. Write a title of at most six words, in \
-     the language of the conversation, with no quotes and no period at the end. Answer with the \
-     title only.";
+const INSTRUCTIONS: &str = "You name conversations. Write the reader's main intent as a title: \
+     what they want to know or get done, not the words they used and not every detail they \
+     mentioned. Write it in the language of the conversation, in at most six words (for Chinese, \
+     Japanese or Korean, at most twelve characters), with no quotes and no period at the end. \
+     Answer with the title only.";
 
 /// A title for the conversation `asked`, by the model at `base_url` with
 /// `api_key`.
