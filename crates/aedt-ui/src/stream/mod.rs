@@ -163,8 +163,9 @@ enum Reveal {
 struct Typo {
     size: f32,
     line: f32,
-    mono: bool,
+    code: bool,
     nowrap: bool,
+    family: &'static str,
     color: AdaptiveColor,
 }
 
@@ -173,8 +174,9 @@ impl Typo {
         Self {
             size: BODY,
             line: MESSAGE_LINE,
-            mono: false,
+            code: false,
             nowrap: false,
+            family: tokens::TEXT_FONT,
             color: theme().foreground,
         }
     }
@@ -183,8 +185,9 @@ impl Typo {
         Self {
             size: sizes::TEXT_COMPACT,
             line: MESSAGE_LINE,
-            mono: false,
+            code: false,
             nowrap: false,
+            family: tokens::TEXT_FONT,
             color: theme().foreground,
         }
     }
@@ -193,8 +196,9 @@ impl Typo {
         Self {
             size: CODE_SIZE,
             line: CODE_LINE,
-            mono: true,
+            code: true,
             nowrap: true,
+            family: code::MONO_FONT,
             color: theme().foreground,
         }
     }
@@ -203,8 +207,9 @@ impl Typo {
         Self {
             size: BODY,
             line: 1.55,
-            mono: false,
+            code: false,
             nowrap: false,
+            family: tokens::TEXT_FONT,
             color: theme().foreground,
         }
     }
@@ -273,6 +278,7 @@ fn document(
         .gap(px(BLOCK_GAP))
         .text_size(px(typo.size))
         .line_height(LineHeight::Multiple(typo.line))
+        .font_family(typo.family)
         .text_color(typo.color)
         .child(each(
             blocks,
@@ -357,8 +363,9 @@ fn heading(block: ReadSignal<tokenize::Block>, cx: Ctx) -> AnyElement {
     let cx = cx.with_typo(Typo {
         size,
         line,
-        mono: false,
+        code: false,
         nowrap: false,
+        family: tokens::TEXT_FONT,
         color: theme().foreground,
     });
 
@@ -434,6 +441,7 @@ fn list_item(
                     .text_right()
                     .text_size(px(cx.typo.size))
                     .line_height(LineHeight::Multiple(cx.typo.line))
+                    .font_family(cx.typo.family)
                     .text_color(move || theme().muted_foreground),
                 )
                 .child(
@@ -504,7 +512,7 @@ fn image_block(block: ReadSignal<tokenize::Block>, cx: Ctx) -> AnyElement {
     if let Some(entering) = cx.entering(token.index) {
         element = element.bind_motion(&entering);
     }
-    if !cx.typo.mono {
+    if !cx.typo.code {
         element = element.my(px(2.0));
     }
 
@@ -674,10 +682,8 @@ fn inline_text(tokens: Memo<Vec<Token>>, cx: Ctx, full: bool) -> Text {
     element = element
         .text_size(px(typo.size))
         .line_height(LineHeight::Multiple(typo.line))
+        .font_family(typo.family)
         .text_color(typo.color);
-    if typo.mono {
-        element = element.font_family(code::MONO_FONT);
-    }
     if typo.nowrap {
         element = element.whitespace_nowrap();
     }
@@ -771,10 +777,8 @@ fn unit_view(unit: ReadSignal<Unit>, cx: Ctx) -> AnyElement {
         let mut element = text(move || unit.with(|unit| unit.text.clone()))
             .text_size(px(typo.size))
             .line_height(LineHeight::Multiple(typo.line))
+            .font_family(typo.family)
             .text_color(typo.color);
-        if typo.mono {
-            element = element.font_family(code::MONO_FONT);
-        }
         if typo.nowrap {
             element = element.whitespace_nowrap();
         }
@@ -819,22 +823,22 @@ fn word(token: &Token, unit: ReadSignal<Unit>, cx: Ctx) -> AnyElement {
     } else {
         typo.size
     };
-    let mono = typo.mono || style.code || style.code_block;
+    let family = if style.code || style.code_block {
+        code::MONO_FONT
+    } else {
+        typo.family
+    };
     let mut element = view();
     if let Some(entering) = cx.entering(token.index) {
         element = element.bind_motion(&entering);
     }
     element = decorated(element, style);
-    if mono {
-        element = element.font_family(code::MONO_FONT);
-    }
+    element = element.font_family(family);
 
     let mut span = text(move || unit.with(|unit| unit.text.clone()))
         .text_size(px(size))
-        .line_height(LineHeight::Multiple(typo.line));
-    if mono {
-        span = span.font_family(code::MONO_FONT);
-    }
+        .line_height(LineHeight::Multiple(typo.line))
+        .font_family(family);
     span = marked(span, style, typo);
 
     element.child(span).into_element()
@@ -850,35 +854,31 @@ fn chars(token: &Token, unit: ReadSignal<Unit>, cx: Ctx) -> AnyElement {
     } else {
         typo.size
     };
-    let mono = typo.mono || style.code || style.code_block;
+    let family = if style.code || style.code_block {
+        code::MONO_FONT
+    } else {
+        typo.family
+    };
     let mut element = view();
     if let Some(entering) = cx.entering(token.index) {
         element = element.bind_motion(&entering);
     }
     element = decorated(element, style);
-    if mono {
-        element = element.font_family(code::MONO_FONT);
-    }
+    element = element.font_family(family);
 
     let mut inner = text("")
         .text_size(px(size))
-        .line_height(LineHeight::Multiple(typo.line));
-    if mono {
-        inner = inner.font_family(code::MONO_FONT);
-    }
+        .line_height(LineHeight::Multiple(typo.line))
+        .font_family(family);
     inner = marked(inner, style, typo);
     let text_of = unit.with_untracked(|unit| unit.text.to_string());
     for character in text_of.chars() {
-        let mut glyph = text(SharedString::from(character.to_string()))
+        let glyph = text(SharedString::from(character.to_string()))
             .text_size(px(size))
-            .line_height(LineHeight::Multiple(typo.line));
-        if mono {
-            glyph = glyph.font_family(code::MONO_FONT);
-        }
+            .line_height(LineHeight::Multiple(typo.line))
+            .font_family(family);
         let mut character = view().child(glyph);
-        if mono {
-            character = character.font_family(code::MONO_FONT);
-        }
+        character = character.font_family(family);
         if let Some(entering) = cx.entering(token.index) {
             character = character.bind_motion(&entering);
         }
@@ -904,7 +904,12 @@ fn badge(token: &Token, unit: ReadSignal<Unit>, cx: Ctx) -> AnyElement {
     }
 
     element
-        .child(text(badge.label.clone()).text_xs().text_color(tokens::meta))
+        .child(
+            text(badge.label.clone())
+                .font_family(cx.typo.family)
+                .text_xs()
+                .text_color(tokens::meta),
+        )
         .into_element()
 }
 
@@ -931,9 +936,12 @@ fn decorated(mut element: View, style: &Style) -> View {
 
 /// A text's marks: weight, slant and color; a link takes the theme's ink.
 fn marked(mut element: Text, style: &Style, typo: Typo) -> Text {
-    if typo.mono || style.code || style.code_block {
-        element = element.font_family(code::MONO_FONT);
-    }
+    let family = if style.code || style.code_block {
+        code::MONO_FONT
+    } else {
+        typo.family
+    };
+    element = element.font_family(family);
     if style.bold {
         element = element.font_weight(FontWeight::SEMIBOLD);
     }
