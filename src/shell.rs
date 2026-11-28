@@ -24,8 +24,10 @@ pub(crate) fn shell() -> View {
     // Command+Delete deletes the session on show, as its row's menu does. The
     // delete key is a text-editing keystroke, and a press on a row leaves the
     // composer's focus where it is, so a plain binding would never hear it:
-    // this one fires wherever the focus is. The dialog keeps the key from
-    // reaching the sessions behind it.
+    // this one fires wherever the focus is, and before the composer's own
+    // binding of the key, which its rich editor takes to delete to the
+    // start of a line. The dialog keeps the key from reaching the sessions
+    // behind it.
     let delete_shown = move |_: &str| {
         if !settings_open.get() {
             store::delete_session(selected.get());
@@ -37,6 +39,7 @@ pub(crate) fn shell() -> View {
         "mod+backspace",
         KeyOptions {
             when: When::Always,
+            over_focused: true,
             ..KeyOptions::default()
         },
         delete_shown,
@@ -45,6 +48,7 @@ pub(crate) fn shell() -> View {
         "mod+delete",
         KeyOptions {
             when: When::Always,
+            over_focused: true,
             ..KeyOptions::default()
         },
         delete_shown,

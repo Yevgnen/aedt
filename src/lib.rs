@@ -54,11 +54,14 @@ pub fn App() -> impl IntoElement {
 
     // Command+Shift+A archives the session on show, as its row's menu does.
     // A session row takes no keyboard focus from a press, so the composer
-    // keeps it: the binding fires wherever the focus is.
+    // keeps it: the binding fires wherever the focus is. It also goes before
+    // the focused composer's own bindings: the composer's rich editor takes
+    // every Command combination it can parse, whether it acts on it or not.
     on_key_with(
         "mod+shift+a",
         KeyOptions {
             when: When::Always,
+            over_focused: true,
             ..KeyOptions::default()
         },
         move |_| store::archive_session(store::selected_session_id()),
