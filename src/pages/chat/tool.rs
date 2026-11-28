@@ -153,19 +153,25 @@ fn data(tool: Memo<ToolRun>) -> impl IntoElement {
         // itself used to keep: the call leaves the air it took.
         .pb(px(sizes::CODE_FONT))
         .gap_2()
-        .child(block("Input:", move || {
+        .child(block("Input:", tool, move || {
             tool.with(|tool| tool.arguments.clone())
         }))
         .child(when(
             move || tool.with(|tool| !tool.output.is_empty()),
-            move || block("Output:", move || tool.with(|tool| tool.output.clone())),
+            move || {
+                block("Output:", tool, move || {
+                    tool.with(|tool| tool.output.clone())
+                })
+            },
         ))
 }
 
 /// `title` over `value` as code, indented past the call's mark to its name: the
-/// JSON laid out where it is JSON.
+/// JSON laid out where it is JSON. The block reveals itself a token at a time
+/// while the call runs, and shows whole at once once it ended.
 fn block(
     title: &'static str,
+    tool: Memo<ToolRun>,
     value: impl Fn() -> SharedString + Copy + 'static,
 ) -> impl IntoElement {
     view()
@@ -178,7 +184,7 @@ fn block(
                 .w_full()
                 .max_h(px(BLOCK_LINES * stream::CODE_SIZE * stream::CODE_LINE))
                 .scrollbar(false)
-                .child(stream::code(value)),
+                .child(stream::code(value, move || tool.with(|tool| tool.running))),
         )
 }
 

@@ -125,16 +125,23 @@ pub fn plain(
     document(doc, Typo::thinking(), Reveal::Now, live)
 }
 
-/// A stretch of data as one code block, revealed a token at a time each time
-/// the block is shown: a call's arguments and what it returned.
-pub fn code(value: impl Fn() -> SharedString + Copy + 'static) -> View {
+/// A stretch of data as one code block: revealed a token at a time while it is
+/// live, and shown whole once it is not — a call's arguments as they arrive,
+/// and the same arguments the reader opens after the call ended.
+pub fn code(
+    value: impl Fn() -> SharedString + Copy + 'static,
+    live: impl Fn() -> bool + Copy + 'static,
+) -> View {
     let doc = computed(move || {
         let (text, json) = pretty(value().as_str());
 
         tokenize::code(&text, json.then_some("json"))
     });
+    // A block that comes while its data still arrives plays its reveal; one
+    // that comes after the data ended is already whole, and has nothing to play.
+    let reveal = if live() { Reveal::Start } else { Reveal::Now };
 
-    document(doc, Typo::code(), Reveal::Start, || false)
+    document(doc, Typo::code(), reveal, live)
 }
 
 /// `value` laid out as JSON when it parses as JSON, exactly as it came
