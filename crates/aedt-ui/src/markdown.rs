@@ -9,13 +9,17 @@ use nsh_core::{LineHeight, element::StyleRefinement, prelude::*};
 
 use crate::{MESSAGE_LINE, code};
 
-/// The parts a reply's prose draws with: a code block as [`code`] sets it, and
-/// a table's rows as close as the app's own lists — its cells' air above and
-/// below is a list row's, and its lines are as tight as the prose around them.
+/// The parts a reply's prose draws with: a code block as [`code`] sets it, a
+/// table's rows as close as the app's own lists — its cells' air above and below
+/// is a list row's, and its lines are as tight as the prose around them — and a
+/// first-level heading on the prose's own line.
 pub fn parts() -> TextViewParts {
     code::parts()
         .part(TextViewPart::TableCell, |s| s.py(px(5.0)))
         .part(TextViewPart::Table, |s| {
+            s.line_height(LineHeight::Multiple(MESSAGE_LINE))
+        })
+        .part(TextViewPart::Heading1, |s| {
             s.line_height(LineHeight::Multiple(MESSAGE_LINE))
         })
 }
