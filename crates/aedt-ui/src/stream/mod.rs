@@ -23,7 +23,7 @@ const BODY: f32 = 14.0;
 
 /// A code block's size, and the multiple of it its lines take: a call's panel
 /// measures the lines it keeps in view against them.
-pub const CODE_SIZE: f32 = sizes::TEXT_COMPACT;
+pub const CODE_SIZE: f32 = 12.0;
 pub const CODE_LINE: f32 = 1.45;
 
 /// How a list indents its items and the room its marker keeps.
@@ -818,11 +818,7 @@ fn unit_view(unit: ReadSignal<Unit>, cx: Ctx) -> AnyElement {
 fn word(token: &Token, unit: ReadSignal<Unit>, cx: Ctx) -> AnyElement {
     let style = &token.style;
     let typo = cx.typo;
-    let size = if style.code {
-        sizes::TEXT_COMPACT
-    } else {
-        typo.size
-    };
+    let size = if style.code { CODE_SIZE } else { typo.size };
     let family = if style.code || style.code_block {
         code::MONO_FONT
     } else {
@@ -849,11 +845,7 @@ fn word(token: &Token, unit: ReadSignal<Unit>, cx: Ctx) -> AnyElement {
 fn chars(token: &Token, unit: ReadSignal<Unit>, cx: Ctx) -> AnyElement {
     let style = &token.style;
     let typo = cx.typo;
-    let size = if style.code {
-        sizes::TEXT_COMPACT
-    } else {
-        typo.size
-    };
+    let size = if style.code { CODE_SIZE } else { typo.size };
     let family = if style.code || style.code_block {
         code::MONO_FONT
     } else {
